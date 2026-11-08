@@ -71,8 +71,8 @@ class ActiveRunAcceptance {
   double tail_seconds() const { return tail_; }
   double total_seconds() const { return total_; }
   const std::vector<ConfirmedModel>& models() const { return models_; }
-  bool sequence_matches(int required) const {
-    static const std::vector<std::string> expected{"asap_loco", "asap_cr7", "asap_loco"};
+  bool sequence_matches(int required, const std::string& locomotion = "foundationloco") const {
+    const std::vector<std::string> expected{locomotion, "asap_cr7", locomotion};
     if (required < 1 || required > 3 || models_.size() != static_cast<size_t>(required))
       return false;
     for (int i = 0; i < required; ++i)

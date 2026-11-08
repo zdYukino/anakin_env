@@ -15,9 +15,9 @@ template <class T> using Names = std::vector<std::pair<std::string, T>>;
 const Names<RuntimeMode> modes{{"sim", RuntimeMode::Sim}, {"real", RuntimeMode::Real}};
 const Names<State> states{{"disarmed", State::Disarmed}, {"damping", State::Damping},
     {"align", State::Align}, {"hold", State::Hold}, {"asap_loco", State::AsapLoco},
-    {"asap_cr7", State::AsapCr7}, {"preparing", State::Preparing}, {"fault", State::Fault}};
+    {"foundationloco", State::FoundationLoco}, {"asap_cr7", State::AsapCr7}, {"preparing", State::Preparing}, {"fault", State::Fault}};
 const Names<PolicyModel> models{{"asap_loco", PolicyModel::AsapLoco},
-                               {"asap_cr7", PolicyModel::AsapCr7}};
+                               {"asap_cr7", PolicyModel::AsapCr7}, {"foundationloco", PolicyModel::FoundationLoco}};
 const Names<Action> actions{{"revoke_actuation", Action::RevokeActuation},
     {"release_if_owned", Action::ReleaseIfOwned}, {"acquire_authority", Action::AcquireAuthority},
     {"begin_alignment", Action::BeginAlignment}, {"request_policy", Action::RequestPolicy},
@@ -40,7 +40,7 @@ const Names<Axis> axes{{"left_x", Axis::LeftX}, {"left_y", Axis::LeftY},
                        {"right_x", Axis::RightX}, {"right_y", Axis::RightY}};
 const Names<InputAction> input_actions{{"disarmed", InputAction::Disarmed},
     {"damping", InputAction::Damping}, {"align", InputAction::Align}, {"hold", InputAction::Hold},
-    {"asap_loco", InputAction::AsapLoco}, {"asap_cr7", InputAction::AsapCr7},
+    {"foundationloco", InputAction::FoundationLoco}, {"asap_loco", InputAction::AsapLoco}, {"asap_cr7", InputAction::AsapCr7},
     {"clear_fault", InputAction::ClearFault}, {"emergency_stop", InputAction::EmergencyStop},
     {"motion_toggle", InputAction::MotionToggle},
     {"height_up", InputAction::HeightUp}, {"height_down", InputAction::HeightDown}};
@@ -173,8 +173,9 @@ void validate_state(const Parser& p, State id, const StateConfig& state, Runtime
   if ((id == State::Disarmed || id == State::Fault) &&
       (state.outputs.lowcmd || state.command != CommandSource::None))
     p.fail(field + ".outputs.lowcmd", "disarmed/fault must not authorize commands");
-  if (id == State::AsapLoco || id == State::AsapCr7) {
-    const auto expected = id == State::AsapLoco ? PolicyModel::AsapLoco : PolicyModel::AsapCr7;
+  if (id == State::AsapLoco || id == State::AsapCr7 || id == State::FoundationLoco) {
+    const auto expected = id == State::FoundationLoco ? PolicyModel::FoundationLoco :
+        id == State::AsapLoco ? PolicyModel::AsapLoco : PolicyModel::AsapCr7;
     if (state.command != CommandSource::Policy || state.model != expected)
       p.fail(field + ".model", "policy state requires its registered model and policy command");
   } else if (state.model) {
@@ -250,11 +251,11 @@ std::vector<Transition> transitions(const Parser& p, const YAML::Node& node,
         if (event == EventKind::PolicyReady &&
             (source != State::Preparing || target || via))
           p.fail(at, "policy_ready requires preparing -> requested without via");
-        if (target && (*target == State::AsapLoco || *target == State::AsapCr7) &&
+        if (target && (*target == State::AsapLoco || *target == State::AsapCr7 || *target == State::FoundationLoco) &&
             via != State::Preparing)
           p.fail(at + ".via", "policy entry must pass through preparing");
         if (via == State::Preparing &&
-            (!target || (*target != State::AsapLoco && *target != State::AsapCr7)))
+            (!target || (*target != State::AsapLoco && *target != State::AsapCr7 && *target != State::FoundationLoco)))
           p.fail(at + ".via", "preparing requires a registered policy destination");
         if (via == State::Damping && target != State::Disarmed)
           p.fail(at + ".via", "damping intermediate requires disarmed destination");
@@ -353,9 +354,9 @@ InputAction input_action(const std::string& value) {
   for (const auto& item : input_actions) if (item.first == value) return item.second;
   throw std::invalid_argument("Unknown input action: " + value);
 }
-const std::array<State, 6>& business_states() {
-  static const std::array<State, 6> result{State::Disarmed, State::Damping, State::Align,
-                                        State::Hold, State::AsapLoco, State::AsapCr7};
+const std::array<State, 7>& business_states() {
+  static const std::array<State, 7> result{State::Disarmed, State::Damping, State::Align,
+                                        State::Hold, State::AsapLoco, State::AsapCr7, State::FoundationLoco};
   return result;
 }
 bool is_business_state(State value) {
@@ -399,7 +400,8 @@ ModeConfig load_mode_config(const std::filesystem::path& path, RuntimeMode expec
   const auto guards = p.required(root, "guards", "$");
   p.object(guards, "guards", {"allow_fallen", "fault_on_tick_rollback", "require_primary_input",
                                "state_timeout_ms", "input_timeout_ms", "source_loss", "strict_deadlines",
-                               "enforce_measured_joint_limits", "max_tilt_radians", "min_base_height"});
+                               "enforce_measured_joint_limits", "max_tilt_radians", "min_base_height",
+                               "torso_imu_max_age_ms", "torso_joint_max_skew_ms"});
   result.guards.allow_fallen = p.boolean(p.required(guards, "allow_fallen", "guards"), "guards.allow_fallen");
   result.guards.fault_on_tick_rollback = p.boolean(p.required(guards, "fault_on_tick_rollback", "guards"),
                                                     "guards.fault_on_tick_rollback");
@@ -413,6 +415,12 @@ ModeConfig load_mode_config(const std::filesystem::path& path, RuntimeMode expec
       p.required(guards, "state_timeout_ms", "guards"), "guards.state_timeout_ms", 1, 5000));
   result.guards.input_timeout = std::chrono::milliseconds(p.integer(
       p.required(guards, "input_timeout_ms", "guards"), "guards.input_timeout_ms", 1, 10000));
+  if (guards["torso_imu_max_age_ms"])
+    result.guards.torso_imu_max_age = std::chrono::milliseconds(p.integer(
+        guards["torso_imu_max_age_ms"], "guards.torso_imu_max_age_ms", 1, 5000));
+  if (guards["torso_joint_max_skew_ms"])
+    result.guards.torso_joint_max_skew = std::chrono::milliseconds(p.integer(
+        guards["torso_joint_max_skew_ms"], "guards.torso_joint_max_skew_ms", 1, 5000));
   result.guards.source_loss = p.choice<SourceLossPolicy>(p.required(guards, "source_loss", "guards"),
       "guards.source_loss", {{"zero_motion_keep_mode", SourceLossPolicy::ZeroMotionKeepMode},
                               {"fault", SourceLossPolicy::Fault}});
@@ -428,7 +436,7 @@ ModeConfig load_mode_config(const std::filesystem::path& path, RuntimeMode expec
       p.required(timing, "policy_timeout_ms", "timing"), "timing.policy_timeout_ms", 1000, 10000));
 
   const auto definitions = p.required(root, "states", "$");
-  p.object(definitions, "states", {"disarmed", "damping", "align", "hold", "asap_loco", "asap_cr7",
+  p.object(definitions, "states", {"disarmed", "damping", "align", "hold", "foundationloco", "asap_loco", "asap_cr7",
                                       "preparing", "fault"});
   for (const auto& known : states) {
     const auto field = "states." + known.first;
@@ -524,23 +532,42 @@ InputConfig load_input_config(const std::filesystem::path& path) {
   result.remote_channel = p.choice<RemoteChannel>(p.required(remote, "channel", "remote"), "remote.channel",
       {{"lowstate", RemoteChannel::Lowstate}, {"wireless_topic", RemoteChannel::WirelessTopic}});
   const auto motion = p.required(root, "motion", "$");
-  p.object(motion, "motion", {"deadzone", "velocity_axes", "initial_height", "height_step"});
+  p.object(motion, "motion", {"deadzone", "velocity_axes", "initial_height", "height_step", "policy_overrides"});
   result.deadzone = p.number(p.required(motion, "deadzone", "motion"), "motion.deadzone", 0., .99);
   result.initial_height = p.number(p.required(motion, "initial_height", "motion"), "motion.initial_height", .01, 2.);
   result.height_step = p.number(p.required(motion, "height_step", "motion"), "motion.height_step", .001, 1.);
-  const auto velocity = p.required(motion, "velocity_axes", "motion");
-  p.object(velocity, "motion.velocity_axes", {"forward", "lateral", "yaw"});
-  size_t index = 0;
-  std::set<Axis> mapped_axes;
-  for (const auto* component : {"forward", "lateral", "yaw"}) {
-    const auto field = std::string("motion.velocity_axes.") + component;
-    const auto binding = p.required(velocity, component, "motion.velocity_axes");
-    p.object(binding, field, {"axis", "scale"});
-    auto& output = result.velocity_axes[index++];
-    output.axis = p.choice(p.required(binding, "axis", field), field + ".axis", axes);
-    output.scale = p.number(p.required(binding, "scale", field), field + ".scale", -10., 10.);
-    if (output.scale == 0.) p.fail(field + ".scale", "velocity scale must be nonzero");
-    if (!mapped_axes.insert(output.axis).second) p.fail(field + ".axis", "axis already mapped");
+  const auto parse_velocity = [&](const YAML::Node& velocity, const std::string& at) {
+    p.object(velocity, at, {"forward", "lateral", "yaw"});
+    std::array<AxisBinding,3> output;
+    size_t index = 0;
+    std::set<Axis> mapped_axes;
+    for (const auto* component : {"forward", "lateral", "yaw"}) {
+      const auto field = at + "." + component;
+      const auto binding = p.required(velocity, component, at);
+      p.object(binding, field, {"axis", "scale"});
+      auto& value = output[index++];
+      value.axis = p.choice(p.required(binding, "axis", field), field + ".axis", axes);
+      value.scale = p.number(p.required(binding, "scale", field), field + ".scale", -10., 10.);
+      if (value.scale == 0.) p.fail(field + ".scale", "velocity scale must be nonzero");
+      if (!mapped_axes.insert(value.axis).second) p.fail(field + ".axis", "axis already mapped");
+    }
+    return output;
+  };
+  result.velocity_axes = parse_velocity(p.required(motion,"velocity_axes","motion"), "motion.velocity_axes");
+  if (motion["policy_overrides"]) {
+    const auto overrides = motion["policy_overrides"];
+    p.object(overrides,"motion.policy_overrides", {"foundationloco", "asap_loco", "asap_cr7"});
+    for (const auto& item : overrides) {
+      const auto model = p.choice(item.first,"motion.policy_overrides", models);
+      const auto at = "motion.policy_overrides." + to_string(model);
+      p.object(item.second,at,{"velocity_axes","height_control"});
+      MotionProfile profile;
+      profile.velocity_axes = parse_velocity(p.required(item.second,"velocity_axes",at),at+".velocity_axes");
+      profile.height_control = p.boolean(p.required(item.second,"height_control",at),at+".height_control");
+      if (model == PolicyModel::FoundationLoco && profile.height_control)
+        p.fail(at+".height_control", "foundationloco does not support height commands");
+      result.policy_overrides[model] = profile;
+    }
   }
   const std::string field = "controller_bindings";
   const auto bindings = p.required(root, field, "$");
@@ -598,6 +625,16 @@ std::string input_config_yaml(const InputConfig& config) {
     const auto& binding = config.velocity_axes[i++];
     motion["velocity_axes"][component]["axis"] = name(binding.axis, axes);
     motion["velocity_axes"][component]["scale"] = binding.scale;
+  }
+  for (const auto& entry : config.policy_overrides) {
+    auto profile = motion["policy_overrides"][to_string(entry.first)];
+    profile["height_control"] = entry.second.height_control;
+    size_t component_index = 0;
+    for (const auto* component : {"forward","lateral","yaw"}) {
+      const auto& binding = entry.second.velocity_axes[component_index++];
+      profile["velocity_axes"][component]["axis"] = name(binding.axis,axes);
+      profile["velocity_axes"][component]["scale"] = binding.scale;
+    }
   }
   auto list = root["controller_bindings"];
   list = YAML::Node(YAML::NodeType::Sequence);

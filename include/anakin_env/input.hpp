@@ -62,6 +62,7 @@ class InputHub {
  public:
   InputHub(InputConfig config, std::chrono::milliseconds source_timeout);
   void submit(const InputSample& sample);
+  void select_policy_model(std::optional<PolicyModel> model);
   InputFrame poll(InputTime now = {});
   InputSnapshot snapshot(InputTime now = {}) const;
 
@@ -81,7 +82,9 @@ class InputHub {
   bool enabled(InputSource source) const;
   InputSnapshot view(InputTime now) const;
   void apply(InputAction action);
+  MotionProfile motion_profile() const;
   InputConfig config_;
+  std::optional<PolicyModel> model_;
   std::chrono::milliseconds timeout_;
   mutable std::mutex mutex_;
   std::array<SourceState, 3> sources_;

@@ -4,6 +4,7 @@ import zhCN from '../locales/zh-CN.json';
 export type Language = 'en' | 'zh-CN';
 export const LANGUAGE_KEY = 'aerospace.locale.v1';
 const catalog: Readonly<Record<string, string>> = zhCN;
+const englishLabels: Readonly<Record<string, string>> = { foundationloco: 'FoundationLoco' };
 const listeners = new Set<() => void>();
 
 export function readSavedLanguage(): Language {
@@ -53,7 +54,7 @@ const patterns = Object.entries(catalog)
     };
   });
 export function t(message: string, values: Record<string, string | number> = {}): string {
-  let translated = language === 'zh-CN' ? catalog[message] : message;
+  let translated = language === 'zh-CN' ? catalog[message] : (englishLabels[message] ?? message);
   if (language === 'zh-CN' && translated === undefined) {
     for (const pattern of patterns) {
       const match = message.match(pattern.regex);

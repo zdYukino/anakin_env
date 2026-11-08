@@ -53,6 +53,7 @@ class RuntimeController {
  private:
   bool fresh(Clock::time_point now) const;
   bool actual_valid() const;
+  bool torso_valid(Clock::time_point now) const;
   bool measured_valid() const;
   bool input_fresh(const InputSnapshot&) const;
   bool permitted_input(const InputSnapshot&) const;

@@ -22,10 +22,12 @@ const Positions& upper_limits() {
 }
 void Gate::begin(const Uuid& s, const Uuid& i, const Uuid& r, uint64_t e, const std::string& model,
                  bool continuation, const std::string& profile, const std::string& execution,
-                 uint8_t semantics) {
+                 uint8_t semantics, std::optional<std::string> continuation_model) {
   if (s == session_ && (e <= epoch_ || r == request_))
     throw std::invalid_argument("Gate reauthorization requires a new transaction and epoch");
-  if (!known_gain_profile(profile)) throw std::invalid_argument("Unknown execution gain profile");
+  if (!compatible_gain_model(profile,model)) throw std::invalid_argument("Unknown or mismatched execution gain profile/model");
+  if (continuation_model && !compatible_gain_model(profile,*continuation_model))
+    throw std::invalid_argument("Unknown or mismatched continuation profile/model");
   if (!known_execution_contract(execution, semantics, profile))
     throw std::invalid_argument("Unknown execution contract");
   gain_profile_ = profile;
@@ -37,7 +39,7 @@ void Gate::begin(const Uuid& s, const Uuid& i, const Uuid& r, uint64_t e, const 
   request_ = r;
   epoch_ = e;
   model_ = model;
-  continuation_ = continuation;
+  continuation_model_ = continuation ? std::move(continuation_model) : std::nullopt;
   accepted_seq_ = 0;
   phase_mask_ = 0;
   live_ = false;
@@ -77,10 +79,9 @@ bool Gate::accept(const Target& t, Clock::time_point now, std::string& why) {
   if (t.phase != Target::SOURCE_CONTINUATION && t.phase != Target::TRANSITION_ENTRY &&
       t.phase != Target::TARGET_ACTIVE)
     return reject("phase");
-  if (t.model_id != model_ &&
-      !(continuation_ && t.model_id == "asap_loco" && t.phase != Target::TARGET_ACTIVE))
-    return reject("model");
-  if (t.phase == Target::TARGET_ACTIVE && t.model_id != model_) return reject("active model");
+  if (t.phase == Target::SOURCE_CONTINUATION) {
+    if (!continuation_model_ || t.model_id != *continuation_model_) return reject("continuation model");
+  } else if (t.model_id != model_) return reject("model");
   if (t.valid_for.sec != 0 || t.valid_for.nanosec == 0 || t.valid_for.nanosec > 60000000)
     return reject("TTL budget");
   const Sample* source = nullptr;

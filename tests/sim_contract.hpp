@@ -40,7 +40,7 @@ inline bool matches_target(const unitree_hg::msg::dds_::LowCmd_& command, const 
   if (classify(command) != CommandKind::Position || target.target.points.size() != 1 ||
       target.target.points[0].positions.size() != 29 ||
       target.target.joint_names != joint_names() ||
-      (target.model_id != "asap_loco" && target.model_id != "asap_cr7") ||
+      !compatible_gain_model(target.gain_profile,target.model_id) ||
       !known_execution_contract(target.execution_profile, target.command_semantics, target.gain_profile))
     return false;
   const auto encoding = execution_encoding(target.execution_profile, target.command_semantics);

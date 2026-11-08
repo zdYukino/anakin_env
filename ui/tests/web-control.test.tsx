@@ -97,6 +97,95 @@ it('requires explicit activation and honors authoritative actions instead of the
   expect(screen.getByRole('complementary', { name: 'Real-time joint angles' })).toBeTruthy();
 });
 
+it('keeps Foundation requests distinct from active state and follows mode height capabilities', () => {
+  const actions = {
+    ...status().actions,
+    foundationloco: true,
+    asap_loco: true,
+    asap_cr7: true,
+    height_up: false,
+    height_down: false,
+  };
+  const live = (overrides: Record<string, unknown> = {}) =>
+    status({ owned: true, leased: true, active_source: 'web', actions, ...overrides });
+  telemetry.activateWeb();
+  telemetry.packet(live({ state: 'hold', requested_state: 'hold' }));
+  render(<App />);
+  const commands = screen.getByRole('complementary', { name: 'Web commands' });
+  const state = () => within(commands).getByText('Current state').querySelector('b')?.textContent;
+  const requested = () =>
+    within(commands).getByText('Requested state').querySelector('b')?.textContent;
+  fireEvent.click(within(commands).getByRole('button', { name: 'FoundationLoco' }));
+  expect(socket.sent.at(-1)?.action).toBe('foundationloco');
+  expect(state()).toBe('hold');
+  expect(requested()).toBe('hold');
+
+  act(() =>
+    telemetry.packet(
+      live({
+        state: 'preparing',
+        requested_state: 'foundationloco',
+        actions: { ...actions, foundationloco: false, asap_loco: false, asap_cr7: false },
+      }),
+    ),
+  );
+  expect(state()).toBe('preparing');
+  expect(requested()).toBe('FoundationLoco');
+  act(() => telemetry.packet(live({ state: 'foundationloco', requested_state: 'foundationloco' })));
+  expect(state()).toBe('FoundationLoco');
+  const sent = socket.sent.length;
+  for (const name of ['height_up', 'height_down']) {
+    const button = within(commands).getByRole('button', { name }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+  }
+  expect(socket.sent).toHaveLength(sent);
+  fireEvent.click(within(commands).getByRole('button', { name: 'asap_loco' }));
+  expect(socket.sent.at(-1)?.action).toBe('asap_loco');
+  fireEvent.click(within(commands).getByRole('button', { name: 'asap_cr7' }));
+  expect(socket.sent.at(-1)?.action).toBe('asap_cr7');
+
+  act(() => {
+    setLanguage('zh-CN');
+    telemetry.packet(
+      live({
+        state: 'fault',
+        requested_state: 'foundationloco',
+        actions: {
+          ...actions,
+          foundationloco: false,
+          asap_loco: false,
+          asap_cr7: false,
+          clear_fault: true,
+        },
+      }),
+    );
+  });
+  expect(within(commands).getByText('故障')).toBeTruthy();
+  expect(within(commands).getByText('请求状态').querySelector('b')?.textContent).toBe(
+    'FoundationLoco',
+  );
+  expect(
+    (within(commands).getByRole('button', { name: 'FoundationLoco' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+
+  act(() => {
+    setLanguage('en');
+    telemetry.packet(
+      live({
+        state: 'asap_loco',
+        requested_state: 'asap_loco',
+        actions: { ...actions, height_up: true, height_down: true },
+      }),
+    );
+  });
+  const height = within(commands).getByRole('button', { name: 'height_up' }) as HTMLButtonElement;
+  expect(height.disabled).toBe(false);
+  fireEvent.click(height);
+  expect(socket.sent.at(-1)?.action).toBe('height_up');
+});
+
 it('opens a floating Joy, uses shoulder combinations, and clears axes/buttons when closed or unfocused', () => {
   telemetry.activateWeb();
   telemetry.packet(status({ owned: true, leased: true, active_source: 'web' }));

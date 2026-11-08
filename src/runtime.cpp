@@ -1,5 +1,6 @@
 #include <anakin_env/runtime.hpp>
 #include <anakin_env/control.hpp>
+#include <anakin_env/torso_feedback.hpp>
 #include <cmath>
 
 namespace anakin::env {
@@ -12,7 +13,7 @@ uint8_t wire_mode(State state) {
     case State::Hold: return Frame::MODE_HOLD;
     case State::Preparing: return Frame::MODE_PREPARING;
     case State::Fault: return Frame::MODE_FAULT;
-    case State::AsapLoco: case State::AsapCr7: return Frame::MODE_ACTIVE;
+    case State::FoundationLoco: case State::AsapLoco: case State::AsapCr7: return Frame::MODE_ACTIVE;
   }
   throw std::invalid_argument("Unknown state");
 }
@@ -64,6 +65,11 @@ bool RuntimeController::actual_valid() const {
   if (!mode_.guards.allow_fallen && (frame.validity & Frame::VALID_ODOMETRY) &&
       frame.odometry.pose.pose.position.z < mode_.guards.min_base_height) return false;
   return true;
+}
+bool RuntimeController::torso_valid(Clock::time_point now) const {
+  if (!feedback_) return false;
+  Frame frame;
+  return append_torso_snapshot(frame, *feedback_, mode_.guards, now) == TorsoImuStatus::Available;
 }
 void RuntimeController::feedback(const NativeSample& sample) {
   if (feedback_ && (sample.generation <= feedback_->generation || sample.acquired < feedback_->acquired)) return;
@@ -161,18 +167,19 @@ void RuntimeController::start_policy() {
   request.source_state_seq = state_seq_ + 1;
   request.schema_id = schema_id;
   request.target_model = to_string(*plan_.model);
-  request.gain_profile = merged_gain_profile;
+  request.gain_profile = deployment_gain_profile;
   request.execution_profile = sdk_pd_execution_profile;
   request.command_semantics = pd_reference;
   request.transition_profile = plan_.before.effective_state == State::Hold &&
-      request.target_model == "asap_loco" ? "g1_startup_v1" : "g1_direct_v1";
+      is_locomotion_model(request.target_model) ? "g1_startup_v1" : "g1_direct_v1";
   request.allow_source_continuation = true;
   request.timeout.sec = static_cast<int32_t>(mode_.policy_timeout.count() / 1000);
   request.timeout.nanosec = static_cast<uint32_t>(mode_.policy_timeout.count() % 1000) * 1000000;
   request_ = request;
   router_.bind(request, true);
   gate_.begin(session_, mc_instance_, request.request_id, epoch_, request.target_model, true,
-              merged_gain_profile, sdk_pd_execution_profile, pd_reference);
+              deployment_gain_profile, sdk_pd_execution_profile, pd_reference,
+              plan_.before.producing_model ? std::optional<std::string>(to_string(*plan_.before.producing_model)) : std::nullopt);
   confirmation_.begin(session_, mc_instance_, request.request_id, epoch_);
   if (!machine_.bind_transaction(machine_.snapshot().generation, identity()))
     throw std::runtime_error("Policy transaction no longer matches Preparing generation");
@@ -224,6 +231,11 @@ void RuntimeController::execute(const ActionPlan& plan) {
 }
 
 bool RuntimeController::manual_entry_allowed(const Event& event, const InputSnapshot& input) const {
+  if (event.kind == EventKind::ManualRequest && event.requested_state) {
+    const auto found = mode_.states.find(*event.requested_state);
+    if (found != mode_.states.end() && found->second.model &&
+        to_string(*found->second.model) == "foundationloco" && !torso_valid(now_())) return false;
+  }
   return event.kind != EventKind::ManualRequest || !event.requested_state ||
       *event.requested_state == State::Disarmed || *event.requested_state == State::Damping ||
       ((!mode_.guards.strict_deadlines || (fresh(now_()) && actual_valid())) && permitted_input(input));
@@ -239,6 +251,10 @@ bool RuntimeController::action_available(InputAction action, const InputSnapshot
     return decision.cause == event->kind &&
         (decision.decision == Decision::Accepted || decision.decision == Decision::Idempotent);
   }
+  if ((action == InputAction::HeightUp || action == InputAction::HeightDown) &&
+      (machine_.snapshot().state == State::FoundationLoco ||
+       (machine_.snapshot().state == State::Preparing && machine_.snapshot().requested_state == State::FoundationLoco)))
+    return false;
   return !pending_fault_ && !stop_requested(input) && input.primary_online && machine_.snapshot().state != State::Fault;
 }
 
@@ -250,6 +266,20 @@ ActionPlan RuntimeController::tick(const InputFrame& input) {
   if (stopped_) return plan_;
   bool fault_needed = pending_fault_ || (plan_.outputs.lowcmd && authority_ready_ &&
       ((mode_.guards.strict_deadlines && !valid) || rollback_fault_));
+  const bool foundation_producing = before.producing_model &&
+      to_string(*before.producing_model) == "foundationloco";
+  const bool foundation_preparing = before.state == State::Preparing &&
+      before.requested_state == State::FoundationLoco;
+  const bool torso_ready = torso_valid(now);
+  if (foundation_producing && !torso_ready) {
+    diagnostic_ = "FoundationLoco lost valid direct torso IMU reception";
+    fault_needed = true;
+  }
+  if (foundation_preparing && now - requested_ >= mode_.policy_timeout) {
+    diagnostic_ = torso_ready ? "FoundationLoco preparation timed out"
+                              : "FoundationLoco preparation timed out waiting for valid direct torso IMU";
+    fault_needed = true;
+  }
   if (mode_.guards.strict_deadlines && plan_.inference_allowed &&
       ((request_ && target_ && !gate_.live(now)) ||
        (before.state == State::Preparing && now - requested_ >= mode_.policy_timeout)))
@@ -257,6 +287,12 @@ ActionPlan RuntimeController::tick(const InputFrame& input) {
   if (fault_needed) events.push_back(Event::system(EventKind::Fault));
   // Apply configurable real entry guards before the state engine can acquire.
   events.erase(std::remove_if(events.begin(), events.end(), [&](const Event& event) {
+    if (event.kind == EventKind::ManualRequest && event.requested_state) {
+      const auto found = mode_.states.find(*event.requested_state);
+      if (found != mode_.states.end() && found->second.model &&
+          to_string(*found->second.model) == "foundationloco" && !torso_ready)
+        diagnostic_ = "FoundationLoco entry rejected: valid direct torso IMU required";
+    }
     return !manual_entry_allowed(event, input.snapshot);
   }), events.end());
   if (before.state == State::Align && alignment_started_ && valid && feedback_was_fresh_)
@@ -266,6 +302,7 @@ ActionPlan RuntimeController::tick(const InputFrame& input) {
   if (before.state == State::Damping && now - entered_ >= std::chrono::duration<double>(mode_.damping_seconds))
     events.push_back(Event::completion(EventKind::DampingComplete, before.generation));
   if (before.state == State::Preparing && request_ && target_ && gate_.live(now) &&
+      (!foundation_preparing || torso_ready) &&
       target_->phase == Target::TARGET_ACTIVE && target_->model_id == request_->target_model &&
       (published_mask_ & Target::TARGET_ACTIVE) && published_seq_ > 0 && now < published_deadline_ && confirmation_.active())
     events.push_back(Event::policy(EventKind::PolicyReady, before.generation, identity(), *plan_.model));
@@ -275,7 +312,7 @@ ActionPlan RuntimeController::tick(const InputFrame& input) {
   auto decision = machine_.dispatch(events);
   if (decision.decision == Decision::Accepted) {
     if (decision.cause == EventKind::MotionDone &&
-        decision.after.requested_state == State::AsapLoco) {
+        decision.after.requested_state == State::FoundationLoco) {
       return_motion_inhibited_ = true;
       return_neutral_seen_ = false;
     } else if (decision.cause == EventKind::ManualRequest ||
@@ -288,7 +325,7 @@ ActionPlan RuntimeController::tick(const InputFrame& input) {
     const bool neutral = std::all_of(input.snapshot.velocity.begin(), input.snapshot.velocity.end(),
                                      [](double velocity) { return std::abs(velocity) < 1e-6; });
     if (neutral) return_neutral_seen_ = true;
-    else if (return_neutral_seen_ && machine_.snapshot().state == State::AsapLoco)
+    else if (return_neutral_seen_ && machine_.snapshot().state == State::FoundationLoco)
       return_motion_inhibited_ = false;
   }
   // Keep the original transition context while waiting for delayed MC discovery.
@@ -330,16 +367,47 @@ ActionPlan RuntimeController::tick(const InputFrame& input) {
 
 Frame RuntimeController::make_frame(const InputSnapshot& input) const {
   auto frame = feedback_->frame;
+  const auto torso_status = append_torso_snapshot(frame, *feedback_, mode_.guards, now_());
   frame.session_id = session_;
   frame.env_instance_id = env_instance_;
   frame.epoch = epoch_;
   frame.state_seq = state_seq_;
-  frame.gain_profile = merged_gain_profile;
+  frame.gain_profile = deployment_gain_profile;
   frame.execution_profile = sdk_pd_execution_profile;
   frame.command_semantics = pd_reference;
   frame.execution_mode = wire_mode(machine_.snapshot().state);
   // In Preparing this explicitly permits MC warmup, not a motor writer call.
   frame.execution_authorized = plan_.inference_allowed && actual_valid() && !pending_fault_;
+  const bool foundation_requested = request_ && request_->target_model == "foundationloco";
+  if (foundation_requested && torso_status != TorsoImuStatus::Available)
+    frame.execution_authorized = false;
+  {
+    diagnostic_msgs::msg::DiagnosticStatus diagnostic;
+    diagnostic.name = "anakin_env/torso_imu";
+    diagnostic.level = torso_status == TorsoImuStatus::Available || !foundation_requested
+        ? diagnostic.OK : diagnostic.WARN;
+    diagnostic.message = torso_imu_detail(torso_status);
+    const auto add = [&](const std::string& key, const std::string& value) {
+      diagnostic_msgs::msg::KeyValue item;
+      item.key = key; item.value = value;
+      diagnostic.values.push_back(std::move(item));
+    };
+    add("source", torso_imu_topic);
+    add("parent", torso_imu_parent_frame);
+    add("mount_position_m", std::to_string(torso_imu_position_m[0])+","+
+        std::to_string(torso_imu_position_m[1])+","+std::to_string(torso_imu_position_m[2]));
+    add("mount_quaternion_xyzw", std::to_string(torso_imu_mount_quaternion_xyzw[0])+","+
+        std::to_string(torso_imu_mount_quaternion_xyzw[1])+","+std::to_string(torso_imu_mount_quaternion_xyzw[2])+","+
+        std::to_string(torso_imu_mount_quaternion_xyzw[3]));
+    add("frame", frame.torso_imu.header.frame_id);
+    add("receive_seq", std::to_string(frame.torso_imu_receive_seq));
+    add("receive_age_ns", std::to_string(frame.torso_imu_age_ns));
+    add("joint_receive_skew_ns", std::to_string(frame.torso_joint_receive_skew_ns));
+    add("max_age_ns", std::to_string(frame.torso_imu_max_age_ns));
+    add("max_skew_ns", std::to_string(frame.torso_joint_max_skew_ns));
+    add("invalid_receptions", std::to_string(feedback_->bad_torso_packets));
+    frame.diagnostics.status.push_back(std::move(diagnostic));
+  }
   if (!diagnostic_.empty()) {
     diagnostic_msgs::msg::DiagnosticStatus diagnostic;
     diagnostic.name = "anakin_env/runtime";
@@ -396,11 +464,15 @@ bool RuntimeController::send(bool release) {
   }
   const bool damping = !release && source == CommandSource::Damping;
   const bool policy = !release && source == CommandSource::Policy;
+  const bool torso_required_for_write = policy &&
+      (handover ? handover_target_ : target_)->model_id == "foundationloco";
   if (!release && source == CommandSource::None) return false;
   if (!release && source == CommandSource::StandInterpolation && !alignment_started_) return false;
   const auto request = SendRequest{damping, policy, authorization_, Clock::time_point::max(), release};
   const auto observe = [&] {
     const auto input = inputs_();
+    if (torso_required_for_write && !torso_valid(now_()))
+      feedback_fault("FoundationLoco SDK write rejected: direct torso IMU expired or invalid");
     SendSnapshot snapshot;
     snapshot.authorization_generation = authorization_;
     snapshot.position_authorized = authority_ready_ && backend_.authority_owned() && !stopped_;
@@ -429,7 +501,7 @@ bool RuntimeController::send(bool release) {
     else if (damping) command = encode_damping(feedback_->mode_machine);
     else {
       Positions q = stand_pose();
-      std::string model = "asap_loco";
+      std::string model = "foundationloco";
       if (policy) {
         const auto& chosen = handover ? *handover_target_ : *target_;
         std::copy_n(chosen.target.points[0].positions.begin(), 29, q.begin());
@@ -438,7 +510,7 @@ bool RuntimeController::send(bool release) {
         const auto alpha = std::clamp(alignment_elapsed_ / mode_.alignment_seconds, 0., 1.);
         for (size_t i = 0; i < q.size(); ++i) q[i] = (1. - alpha) * alignment_source_[i] + alpha * q[i];
       }
-      command = encode_policy_pd(q, feedback_->mode_machine, merged_gain_profile, model);
+      command = encode_policy_pd(q, feedback_->mode_machine, deployment_gain_profile, model);
     }
     return PreparedSend<LowCommand>{command, std::nullopt};
   };

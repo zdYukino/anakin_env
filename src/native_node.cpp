@@ -233,6 +233,7 @@ class NativeNode final : public rclcpp::Node {
         {
           std::lock_guard<std::mutex> lock(mutex_);
           if (auto expired = web_->expire(InputClock::now())) inputs_.submit(*expired);
+          inputs_.select_policy_model(configuration_.mode.states.at(controller_->snapshot().requested_state).model);
           input = inputs_.poll();
         }
         auto sample = transport_.sample();
@@ -271,6 +272,8 @@ class NativeNode final : public rclcpp::Node {
         }
         if (targets_->get_publisher_count() > 1) controller_->feedback_fault("Multiple MC target publishers");
         const auto plan = controller_->tick(input);
+        inputs_.select_policy_model(configuration_.mode.states.at(controller_->snapshot().requested_state).model);
+        input.snapshot = inputs_.snapshot();
         event_log_.observe(input, configuration_.inputs, configuration_.mode, plan, controller_->diagnostic());
         if (controller_->diagnostic() != last_diagnostic_) {
           last_diagnostic_ = controller_->diagnostic();

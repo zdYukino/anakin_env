@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
     config.gamepad_device_index = 7;
     config.controller_bindings[0] = {ButtonBinding{Button::Y, shoulder_r1, false}, Trigger::Released, InputAction::Hold};
     const auto yaml = YAML::Load(input_config_yaml(config));
-    check(yaml["schema_version"].as<int>() == 2 && yaml["web"]["actions"].size() == 11,
+    check(yaml["schema_version"].as<int>() == 2 && yaml["web"]["actions"].size() == 12,
           "Effective configuration exports web actions without terminal bindings");
     check(yaml["primary"].as<std::string>() == "remote" && yaml["gamepad"]["device_index"].as<int>() == 7,
           "Metadata comes from effective config, not a default file");

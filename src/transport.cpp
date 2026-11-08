@@ -61,6 +61,7 @@ RemoteSample decode_remote(const std::array<uint8_t, 40>& bytes) {
 }
 NativeTransport::~NativeTransport() {
   if (state_subscriber_) state_subscriber_->CloseChannel();
+  if (torso_subscriber_) torso_subscriber_->CloseChannel();
   if (remote_subscriber_) remote_subscriber_->CloseChannel();
   if (odometry_subscriber_) odometry_subscriber_->CloseChannel();
   if (publisher_) publisher_->CloseChannel();
@@ -83,6 +84,23 @@ void NativeTransport::start(const ModeConfig& config, bool wireless_topic) {
   unitree::robot::ChannelFactory::Instance()->Init(domain, interface);
   publisher_ = std::make_unique<unitree::robot::ChannelPublisher<LowCommand>>("rt/lowcmd");
   publisher_->InitChannel();
+  torso_subscriber_ = std::make_unique<unitree::robot::ChannelSubscriber<SecondaryImu>>(torso_imu_topic);
+  torso_subscriber_->InitChannel(
+      [this](const void* message) {
+        const auto acquired = Clock::now();
+        const auto stamp = system_stamp();
+        try {
+          auto imu = decode_torso_imu(*static_cast<const SecondaryImu*>(message));
+          imu.header.stamp = stamp;
+          std::lock_guard<std::mutex> lock(mutex_);
+          torso_.observe(std::move(imu), acquired);
+        } catch (const std::exception&) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          torso_.invalidate(acquired, stamp);
+          bad_torso_ = torso_.bad_packets();
+        }
+      },
+      1);
   state_subscriber_ = std::make_unique<unitree::robot::ChannelSubscriber<LowState>>("rt/lowstate");
   state_subscriber_->InitChannel(
       [this](const void* message) {
@@ -95,7 +113,7 @@ void NativeTransport::start(const ModeConfig& config, bool wireless_topic) {
           frame.joints.header.stamp = stamp;
           frame.imu.header.stamp = stamp;
           std::lock_guard<std::mutex> lock(mutex_);
-          feedback_.observe(std::move(frame), low.mode_machine(), acquired);
+          feedback_.observe_paired(std::move(frame), low.mode_machine(), acquired, torso_);
           resets_ = feedback_.rollbacks();  // Diagnostic counter; runtime selects the guard.
           if (!wireless_topic_) {
             remote_ = decode_remote(low.wireless_remote());

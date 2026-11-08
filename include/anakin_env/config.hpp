@@ -13,8 +13,8 @@
 namespace anakin::env {
 
 enum class RuntimeMode { Sim, Real };
-enum class State { Disarmed, Damping, Align, Hold, AsapLoco, AsapCr7, Preparing, Fault };
-enum class PolicyModel { AsapLoco, AsapCr7 };
+enum class State { Disarmed, Damping, Align, Hold, AsapLoco, AsapCr7, FoundationLoco, Preparing, Fault };
+enum class PolicyModel { AsapLoco, AsapCr7, FoundationLoco };
 enum class CommandSource { None, Damping, StandInterpolation, FixedStand, Policy };
 enum class Action { RevokeActuation, ReleaseIfOwned, AcquireAuthority, BeginAlignment, RequestPolicy,
                     ZeroMotion };
@@ -29,7 +29,7 @@ std::string to_string(PolicyModel value);
 std::string to_string(Action value);
 std::string to_string(EventKind value);
 bool is_business_state(State value);
-const std::array<State, 6>& business_states();
+const std::array<State, 7>& business_states();
 
 struct OutputPolicy {
   bool ros_state = false;
@@ -69,6 +69,7 @@ struct GuardConfig {
   double max_tilt_radians = 1., min_base_height = .3;
   std::chrono::milliseconds state_timeout{40};
   std::chrono::milliseconds input_timeout{250};
+  std::chrono::milliseconds torso_imu_max_age{20}, torso_joint_max_skew{10};
   SourceLossPolicy source_loss = SourceLossPolicy::ZeroMotionKeepMode;
 };
 
@@ -91,7 +92,7 @@ enum class InputSource { Web, Gamepad, Remote };
 enum class Trigger { Pressed, Held, Released };
 enum class Button { A, B, X, Y, Up, Down, Left, Right, Start, Select };
 enum class Axis { LeftX, LeftY, RightX, RightY };
-enum class InputAction { Disarmed, Damping, Align, Hold, AsapLoco, AsapCr7, ClearFault,
+enum class InputAction { Disarmed, Damping, Align, Hold, AsapLoco, AsapCr7, FoundationLoco, ClearFault,
                          EmergencyStop, MotionToggle, HeightUp, HeightDown };
 enum class RemoteChannel { Lowstate, WirelessTopic };
 
@@ -116,6 +117,10 @@ struct AxisBinding {
   Axis axis;
   double scale;
 };
+struct MotionProfile {
+  std::array<AxisBinding,3> velocity_axes;
+  bool height_control = true;
+};
 struct InputConfig {
   std::optional<InputSource> primary;  // Empty: automatic, remote > gamepad > web on contention.
   std::vector<InputSource> enabled_sources;
@@ -124,6 +129,8 @@ struct InputConfig {
   RemoteChannel remote_channel = RemoteChannel::Lowstate;
   double deadzone = .04;
   std::array<AxisBinding, 3> velocity_axes;  // forward, lateral, yaw
+  std::map<PolicyModel, MotionProfile> policy_overrides{{PolicyModel::FoundationLoco,
+      {{{{Axis::LeftY,2.}, {Axis::LeftX,-2.}, {Axis::RightX,-1.}}}, false}}};
   double initial_height = .78, height_step = .05;
   std::vector<InputBinding> controller_bindings;
   std::vector<InputAction> web_actions;

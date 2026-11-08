@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <anakin_env/gate.hpp>
 #include <array>
+#include <anakin_sdk/foundation_profile.hpp>
 #include <cmath>
 #include <cstdint>
 
@@ -86,8 +87,7 @@ inline std::array<double, 3> world_to_body(const geometry_msgs::msg::Quaternion&
               (1 - 2 * (q.x * q.x + q.y * q.y)) * v[2]};
 }
 inline Positions stand_pose() {
-  return Positions{-.1, 0,  0, .3, -.2, 0, -.1, 0, 0,   .3, -.2, 0, 0, 0, 0,
-                   0,   .3, 0, 1,  0,   0, 0,   0, -.3, 0,  1,   0, 0, 0};
+  return foundation_profile::default_positions;
 }
 class LocalControl {
  public:

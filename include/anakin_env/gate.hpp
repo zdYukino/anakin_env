@@ -22,7 +22,8 @@ class Gate {
              const std::string& model, bool continuation,
              const std::string& profile = legacy_gain_profile,
              const std::string& execution = strict_execution_profile,
-             uint8_t semantics = mechanical_position);
+             uint8_t semantics = mechanical_position,
+             std::optional<std::string> continuation_model = std::string("asap_loco"));
   void state(const Frame& f, Clock::time_point acquired);
   bool accept(const Target& t, Clock::time_point now, std::string& reason);
   bool live(Clock::time_point now) const;
@@ -37,7 +38,7 @@ class Gate {
   std::string model_, gain_profile_ = legacy_gain_profile,
                       execution_profile_ = strict_execution_profile;
   uint8_t semantics_ = mechanical_position;
-  bool continuation_ = false;
+  std::optional<std::string> continuation_model_;
   std::deque<Sample> samples_;
   std::optional<Positions> previous_;
   Clock::time_point expires_{};

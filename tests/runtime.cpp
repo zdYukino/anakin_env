@@ -64,6 +64,9 @@ NativeSample sample(uint64_t generation, uint32_t tick, Clock::time_point now, b
   out.frame.joints.velocity.assign(29, 0.);
   out.frame.imu.orientation.w = fallen ? 0. : 1.;
   out.frame.imu.orientation.x = fallen ? 1. : 0.;
+  sensor_msgs::msg::Imu torso;
+  torso.header.frame_id = torso_imu_frame; torso.orientation.w = 1.;
+  out.torso = TorsoReception{torso,now,generation,true};
   return out;
 }
 struct Fixture {
@@ -71,6 +74,7 @@ struct Fixture {
   ModeConfig mode;
   Backend backend;
   InputSnapshot input;
+  std::chrono::nanoseconds advance_on_input_read{};
   RuntimeController core;
   uint64_t generation = 0;
   uint32_t sdk_tick = 100;
@@ -78,7 +82,7 @@ struct Fixture {
   std::optional<Frame> frame;
   Fixture(ModeConfig config, bool initial_feedback = true)
       : mode(std::move(config)), backend(mode.mode == RuntimeMode::Sim && !mode.real_checks),
-        core(mode, backend, [this] { return input; }, [this] { return now; }) {
+        core(mode, backend, [this] { now += advance_on_input_read; advance_on_input_read = {}; return input; }, [this] { return now; }) {
     input.primary_online = true; input.primary_acquired = now;
     if (initial_feedback) core.feedback(sample(++generation, sdk_tick, now));
   }
@@ -261,11 +265,11 @@ void real_posture_switching(const ModeConfig& real) {
     check(f.core.snapshot().state == State::AsapCr7, "Mimic becomes active at unrestricted angles");
     f.active_status(mimic, true); step();
     check(f.core.snapshot().state == State::Preparing && f.core.request() &&
-          f.core.request()->target_model == "asap_loco", "Mimic automatically requests Loco at unrestricted angles");
+          f.core.request()->target_model == "foundationloco", "Mimic automatically requests Loco at unrestricted angles");
     auto returned = f.target();
     check(f.core.target(returned), "Automatic Loco return accepts a target at unrestricted angles");
     f.active_status(returned); step(); step();
-    check(f.core.snapshot().state == State::AsapLoco, "Automatic return completes at unrestricted angles");
+    check(f.core.snapshot().state == State::FoundationLoco, "Automatic return completes at unrestricted angles");
   }
   auto guarded = real;
   guarded.guards.enforce_measured_joint_limits = true;
@@ -368,12 +372,12 @@ void source_disconnect(const ModeConfig& sim, const ModeConfig& real) {
     f.cycle({Event::system(EventKind::SourceLost)});
     f.active_status(mimic, true); f.cycle();
     check(f.core.snapshot().state == State::Preparing && f.core.request() &&
-          f.core.request()->target_model == "asap_loco" && f.frame->execution_authorized,
+          f.core.request()->target_model == "foundationloco" && f.frame->execution_authorized,
           "Mimic can automatically return to Loco without an input source");
     auto returned = f.target();
     check(f.core.target(returned), "Automatic return accepts a new Loco target while disconnected");
     f.active_status(returned); f.cycle(); f.cycle();
-    check(f.core.snapshot().state == State::AsapLoco && f.backend.owned,
+    check(f.core.snapshot().state == State::FoundationLoco && f.backend.owned,
           "Automatic return completes without losing authority");
   }
 
@@ -408,7 +412,7 @@ void controller(const fs::path& configs) {
   for (const auto state : business_states()) {
     Fixture fallen(sim);
     fallen.cycle({Event::manual(state)}, true, true);
-    const auto expected = state == State::AsapLoco || state == State::AsapCr7 ? State::Preparing : state;
+    const auto expected = state == State::AsapLoco || state == State::AsapCr7 || state == State::FoundationLoco ? State::Preparing : state;
     check(fallen.core.snapshot().state == expected && fallen.frame,
           "Every sim business mode accepts direct fallen selection without a lower-layer posture veto");
   }
@@ -480,7 +484,7 @@ void controller(const fs::path& configs) {
   cr7.input.moving = true;
   cr7.input.velocity = {.3, -.1, .2};
   cr7.active_status(cr7target, true); cr7.cycle();
-  check(cr7.core.snapshot().state == State::Preparing && cr7.core.request()->target_model == "asap_loco" &&
+  check(cr7.core.snapshot().state == State::Preparing && cr7.core.request()->target_model == "foundationloco" &&
         cr7.core.request()->next_epoch > cr7target.epoch &&
         cr7.core.request()->transition_profile == "g1_direct_v1",
         "Current CR7 motion completion automatically requests the direct profile");
@@ -495,8 +499,8 @@ void controller(const fs::path& configs) {
   auto returned = cr7.target(2);
   check(cr7.core.target(returned), "New loco epoch accepts its own target");
   cr7.active_status(returned); cr7.cycle(); cr7.cycle();
-  check(cr7.core.snapshot().state == State::AsapLoco && !cr7.frame->command_stand &&
-        cr7.frame->command.twist.linear.x == 0 && cr7.backend.commands.back().motor_cmd()[15].kp() == 40.f,
+  check(cr7.core.snapshot().state == State::FoundationLoco && !cr7.frame->command_stand &&
+        cr7.frame->command.twist.linear.x == 0 && cr7.backend.commands.back().motor_cmd()[15].kp() == static_cast<float>(foundation_profile::kp[15]),
         "Held input stays inhibited after active loco is confirmed");
   cr7.input.velocity = {};
   cr7.cycle();
@@ -648,8 +652,8 @@ void controller(const fs::path& configs) {
   const auto before_prepare = warming.backend.actions.size();
   warming.cycle({Event::manual(State::AsapLoco)});
   check(warming.core.snapshot().state == State::Preparing && warming.frame->execution_authorized &&
-        warming.backend.commands.back().motor_cmd()[0].kp() == 100 &&
-        warming.backend.commands.back().motor_cmd()[0].q() == static_cast<float>(-.1) &&
+        warming.backend.commands.back().motor_cmd()[0].kp() == static_cast<float>(foundation_profile::kp[0]) &&
+        warming.backend.commands.back().motor_cmd()[0].q() == static_cast<float>(foundation_profile::default_positions[0]) &&
         std::find(warming.backend.actions.begin() + before_prepare, warming.backend.actions.end(), "zero_release") == warming.backend.actions.end(),
         "Hold preparation preserves configured fixed-stand PD while MC warms, without target reuse/release gap");
   auto denied_target = warming.target();
@@ -733,6 +737,72 @@ void feedback(const fs::path& configs) {
   check(fallen_checked.core.snapshot().state == State::Disarmed,
         "Sim with explicitly enabled posture checks rejects a fallen entry");
 }
+void foundation(const fs::path& configs) {
+  const auto sim = load_mode_config(configs / "sim.yaml",RuntimeMode::Sim);
+  check(!sim.guards.strict_deadlines,"Foundation failures exercise permissive simulation");
+  Fixture no_sensor(sim);
+  auto missing = sample(++no_sensor.generation,++no_sensor.sdk_tick,no_sensor.now);
+  missing.torso.reset(); no_sensor.core.feedback(missing);
+  check(!no_sensor.core.action_available(InputAction::FoundationLoco,no_sensor.input),"Missing direct torso blocks Foundation entry");
+  no_sensor.cycle({Event::manual(State::FoundationLoco)},false);
+  check(no_sensor.core.snapshot().state == State::Disarmed,"Missing torso never falls back to pelvis or legacy policy");
+
+  Fixture undiscovered(sim);
+  undiscovered.cycle({Event::manual(State::FoundationLoco)});
+  check(undiscovered.core.snapshot().state == State::Preparing && !undiscovered.core.request(),"Foundation preparation begins before MC discovery");
+  undiscovered.now += sim.policy_timeout;
+  undiscovered.cycle();
+  check(undiscovered.core.snapshot().state == State::Fault,"Undiscovered Foundation preparation has its own finite timeout");
+
+  Fixture hold(sim); hold.discover(); hold.cycle({Event::manual(State::Hold)});
+  check(hold.backend.commands.back().motor_cmd()[0].q() == static_cast<float>(foundation_profile::default_positions[0]) &&
+        hold.backend.commands.back().motor_cmd()[15].kp() == static_cast<float>(foundation_profile::kp[15]),
+        "Hold uses exported Foundation pose and gains");
+  hold.cycle({Event::manual(State::FoundationLoco)});
+  check(hold.core.request()->transition_profile == "g1_startup_v1" && hold.core.request()->gain_profile == deployment_gain_profile,
+        "Hold to Foundation retains startup with the shared model-aware gain family");
+  check(!hold.core.action_available(InputAction::HeightUp,hold.input),"Preparing Foundation disables height capability");
+  auto target = hold.target();
+  Gate continuation;
+  const auto& request = *hold.core.request();
+  continuation.begin(request.session_id,request.expected_mc_instance_id,request.request_id,request.next_epoch,
+      "foundationloco",true,deployment_gain_profile,sdk_pd_execution_profile,pd_reference,std::string("asap_cr7"));
+  continuation.state(*hold.frame,hold.now);
+  auto source = target; source.phase = Target::SOURCE_CONTINUATION; source.model_id = "asap_loco";
+  std::string reason;
+  check(!continuation.accept(source,hold.now,reason),"A known model is not automatically the authorized continuation producer");
+  source.model_id = "foundationloco";
+  check(!continuation.accept(source,hold.now,reason),"Destination cannot impersonate the expected source producer");
+  Gate no_source;
+  no_source.begin(request.session_id,request.expected_mc_instance_id,request.request_id,request.next_epoch,
+      "foundationloco",true,deployment_gain_profile,sdk_pd_execution_profile,pd_reference,std::nullopt);
+  no_source.state(*hold.frame,hold.now);
+  check(!no_source.accept(source,hold.now,reason),"No producing model means no source-continuation authority");
+  source.model_id = "asap_cr7";
+  check(continuation.accept(source,hold.now,reason),"Continuation binds the actual previous producing model");
+  check(hold.core.target(target),"Foundation SDK PD target admitted");
+  hold.active_status(target); hold.cycle(); hold.cycle();
+  check(hold.core.snapshot().state == State::FoundationLoco && !hold.core.action_available(InputAction::HeightDown,hold.input),
+        "Foundation reaches confirmed active and disables height capability");
+  const auto& command = hold.backend.commands.back();
+  for (size_t i=0;i<29;++i) check(command.motor_cmd()[i].kp() == static_cast<float>(foundation_profile::kp[i]) &&
+      command.motor_cmd()[i].kd() == static_cast<float>(foundation_profile::kd[i]),"All Foundation joints use exported gains");
+  // A fresh source at scheduler entry can expire during the final admission callback.
+  const auto writes = hold.backend.commands.size();
+  hold.advance_on_input_read = 21ms;
+  hold.cycle();
+  check(hold.backend.commands.size() == writes+1 && hold.backend.commands.back().motor_cmd()[0].mode() == 0,
+        "Final SDK admission releases rather than writing an expired Foundation target");
+  hold.cycle();
+  check(hold.core.snapshot().state == State::Fault,"Direct torso expiration faults even with relaxed sim deadlines");
+
+  Fixture lost(sim); lost.discover(); lost.cycle({Event::manual(State::FoundationLoco)});
+  target = lost.target(); check(lost.core.target(target),"Foundation lost-sensor fixture target");
+  lost.active_status(target); lost.cycle(); lost.cycle();
+  missing = sample(++lost.generation,++lost.sdk_tick,lost.now); missing.torso.reset(); lost.core.feedback(missing);
+  lost.cycle({},false);
+  check(lost.core.snapshot().state == State::Fault,"Active Foundation immediately faults when its direct torso disappears");
+}
 void startup(const fs::path& configs) {
   check(parse_startup({"env"}).mode == RuntimeMode::Real, "Default CLI mode is real");
   const auto options = parse_startup({"env", "--sim", "--config", "chosen.yaml", "--input-config", "input.yaml", "--input", "remote", "--ros-args", "-p", "use_sim_time:=false"});
@@ -762,6 +832,7 @@ int main(int argc, char** argv) {
     if (suite == "controller") controller(configs);
     else if (suite == "pd") pd(); else if (suite == "feedback") feedback(configs);
     else if (suite == "availability") availability(configs);
+    else if (suite == "foundation") foundation(configs);
     else if (suite == "startup") startup(configs); else throw std::runtime_error("Unknown suite");
     std::cout << suite << " runtime contracts passed\n"; return 0;
   } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

@@ -39,7 +39,7 @@ Event Event::policy(EventKind kind, uint64_t generation, const TransactionIdenti
 }
 
 StateMachine::StateMachine(ModeConfig config) : config_(std::move(config)) {
-  if (config_.initial_state != State::Disarmed || config_.states.size() != 8 ||
+  if (config_.initial_state != State::Disarmed || config_.states.size() != business_states().size() + 2 ||
       config_.states.count(State::Disarmed) != 1)
     throw ConfigError("StateMachine requires a validated mode configuration");
   snapshot_.state = snapshot_.requested_state = snapshot_.effective_state = config_.initial_state;

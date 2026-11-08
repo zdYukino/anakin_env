@@ -33,6 +33,7 @@ std::optional<Event> input_event(InputAction action) {
     case InputAction::Damping: return Event::manual(State::Damping);
     case InputAction::Align: return Event::manual(State::Align);
     case InputAction::Hold: return Event::manual(State::Hold);
+    case InputAction::FoundationLoco: return Event::manual(State::FoundationLoco);
     case InputAction::AsapLoco: return Event::manual(State::AsapLoco);
     case InputAction::AsapCr7: return Event::manual(State::AsapCr7);
     case InputAction::ClearFault: return Event::system(EventKind::ClearFault);
@@ -45,6 +46,23 @@ InputHub::InputHub(InputConfig config, std::chrono::milliseconds source_timeout)
   if (timeout_.count() <= 0 || (config_.primary && !enabled(*config_.primary)))
     throw std::invalid_argument("InputHub requires validated inputs and a positive source timeout");
   for (const auto source : priority) sources_[index(source)].sample.source = source;
+}
+void InputHub::select_policy_model(std::optional<PolicyModel> model) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  model_ = model;
+}
+MotionProfile InputHub::motion_profile() const {
+  if (model_) {
+    const auto found = config_.policy_overrides.find(*model_);
+    if (found != config_.policy_overrides.end()) {
+      auto profile = found->second;
+      if (*model_ == PolicyModel::FoundationLoco) profile.height_control = false;
+      return profile;
+    }
+    if (*model_ == PolicyModel::FoundationLoco)
+      return {{{{Axis::LeftY,2.}, {Axis::LeftX,-2.}, {Axis::RightX,-1.}}},false};
+  }
+  return {config_.velocity_axes,true};
 }
 bool InputHub::enabled(InputSource source) const {
   return std::find(config_.enabled_sources.begin(), config_.enabled_sources.end(), source) != config_.enabled_sources.end();
@@ -128,8 +146,9 @@ InputSnapshot InputHub::view(InputTime now) const {
   result.primary_online = result.online[primary];
   result.primary_acquired = sources_[primary].sample.acquired;
   if (moving_ && result.primary_online && !result.emergency_stop && !pending_source_lost_) {
+    const auto profile = motion_profile();
     for (size_t component = 0; component < result.velocity.size(); ++component) {
-      const auto& binding = config_.velocity_axes[component];
+      const auto& binding = profile.velocity_axes[component];
       const auto axis = sources_[primary].sample.axes[static_cast<size_t>(binding.axis)];
       if (std::abs(axis) >= config_.deadzone && sources_[primary].axes_armed)
         result.velocity[component] = std::clamp(static_cast<double>(axis), -1., 1.) * binding.scale;
@@ -140,8 +159,8 @@ InputSnapshot InputHub::view(InputTime now) const {
 void InputHub::apply(InputAction action) {
   switch (action) {
     case InputAction::MotionToggle: moving_ = !moving_; break;
-    case InputAction::HeightUp: height_ += config_.height_step; break;
-    case InputAction::HeightDown: height_ -= config_.height_step; break;
+    case InputAction::HeightUp: if (motion_profile().height_control) height_ += config_.height_step; break;
+    case InputAction::HeightDown: if (motion_profile().height_control) height_ -= config_.height_step; break;
     default: break;
   }
 }

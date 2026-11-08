@@ -37,6 +37,10 @@ export function WebControlPanel({ onJoy, joyOpen }: { onJoy: () => void; joyOpen
           <b>{t(control?.state || 'AWAITING')}</b>
         </span>
         <span>
+          {t('Requested state')}
+          <b>{t(control?.requestedState || 'AWAITING')}</b>
+        </span>
+        <span>
           {t('Control source')}
           <b>{t(control?.activeSource || 'none')}</b>
         </span>

@@ -73,6 +73,10 @@ inline const Positions& simulation_effort_caps(const std::string& model) {
                                  25, 25, 18, 18,  10, 5,  5,  25, 25, 18,  18, 10, 5,  5};
   static const Positions mimic = {88, 88, 88, 139, 50, 50, 88, 88, 88, 139, 50, 50, 88, 50, 50,
                                   25, 25, 25, 25,  10, 5,  5,  25, 25, 25,  25, 10, 5,  5};
+  // Foundation uses the retained downstream actuator limits; do not import training hip-roll 139Nm.
+  static const Positions foundation = {88,88,88,139,50,50,88,88,88,139,50,50,88,50,50,
+      25,25,25,25,25,5,5,25,25,25,25,25,5,5};
+  if (model == "foundationloco") return foundation;
   if (model == "asap_loco") return loco;
   if (model == "asap_cr7") return mimic;
   throw std::invalid_argument("Unknown effort-profile model");

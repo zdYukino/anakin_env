@@ -47,10 +47,6 @@ def main():
         capture = root / "capture"
         models = root / "model.onnx"
         models.touch()
-        ort = mc / ".deps/onnxruntime-linux-x64-1.20.1"
-        (ort / "lib").mkdir(parents=True)
-        (ort / "lib/libonnxruntime.so.1").touch()
-        (ort / "VERSION_NUMBER").write_text("1.20.1\n")
         standalone = repo / "install/anakin_env"
         shared = ws / "install/anakin_env"
         explicit = root / "explicit Env"
@@ -65,6 +61,23 @@ def main():
             (resources / "runtime-sdk.revision").write_text(revision + "\n")
             if package == "anakin_env":
                 shutil.copytree(args.env_source / "config", resources / "config")
+            elif package == "anakin_mc":
+                # Dependency closure itself is covered by MC's source-runtime
+                # tests. This ELF-only launch fixture verifies delegation to the
+                # checker from the explicitly selected install, without loading
+                # ORT/Pinocchio or starting the native node.
+                checker = resources / "scripts/verify_runtime_deps.py"
+                checker.parent.mkdir()
+                checker.write_text("import argparse\nfrom pathlib import Path\n"
+                                   "parser = argparse.ArgumentParser()\n"
+                                   "parser.add_argument('--prefix', type=Path, required=True)\n"
+                                   "args = parser.parse_args()\n"
+                                   "assert args.prefix.resolve() == Path(__file__).resolve().parents[3]\n")
+                if args.mc_source:
+                    for filename in ("generate_foundation_profile.py", "foundationloco.lock.json"):
+                        shutil.copy2(args.mc_source / "scripts" / filename, checker.parent / filename)
+                    shutil.copytree(args.mc_source / "assets/models/g1/foundationloco",
+                                    resources / "assets/models/g1/foundationloco")
             for name in names:
                 binary = prefix / f"lib/{package}/{name}"
                 binary.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +93,7 @@ def main():
         # No host prefix, overlay or model selection may affect these captures.
         for key in ("ANAKIN_PREFIX", "ANAKIN_SDK_PREFIX", "ANAKIN_WS", "ROS_DOMAIN_ID",
                     "ANAKIN_LAUNCH_CHECK_ONLY", "ROS_PREFIX", "ROS_DISTRO", "ONNXRUNTIME_ROOT",
-                    "ANAKIN_ASSETS", "ROS_LOG_DIR"):
+                    "ANAKIN_ASSETS", "ANAKIN_FOUNDATION_BUNDLE", "ROS_LOG_DIR"):
             environment.pop(key, None)
         environment.update(ANAKIN_WS=str(ws), ANAKIN_CAPTURE=str(capture),
                            AMENT_PREFIX_PATH="/unrelated/overlay", LD_LIBRARY_PATH="/unrelated/lib",
@@ -190,7 +203,14 @@ def main():
         if args.mc_source:
             argv, _ = run(mc / "em_run.sh")
             require(argv[0] == str(mc_prefix / "lib/anakin_mc/anakin_mc_node"), "Actual MC standalone entry")
-            require(argv[1:] == ["--ros-args", "-p", f"loco_model:={models}", "-p", f"mimic_model:={models}"], "MC model forwarding")
+            require(argv[1:] == ["--ros-args", "-p", f"loco_model:={models}", "-p", f"mimic_model:={models}", "-p",
+                    f"foundation_bundle:={mc_prefix}/share/anakin_mc/assets/models/g1/foundationloco"], "MC model forwarding")
+            checker = mc_prefix / "share/anakin_mc/scripts/verify_runtime_deps.py"
+            checker_text = checker.read_text()
+            checker.unlink(); run(mc / "em_run.sh", error=True)
+            checker.write_text("raise SystemExit(3)\n"); run(mc / "em_run.sh", error=True)
+            checker.write_text(checker_text)
+            run(mc / "em_run.sh", overrides={"ONNXRUNTIME_ROOT": str(root / "binary override")}, error=True)
             saved_mc = mc_prefix.with_name("saved")
             mc_prefix.rename(saved_mc)
             run(mc / "em_run.sh", error=True)

@@ -18,7 +18,7 @@ class NativeStatusRouter {
   void bind(const Request& request, bool local_rc_authorized) {
     if (!local_rc_authorized || request.session_id != session_ || zero(instance_) ||
         request.expected_mc_instance_id != instance_ || zero(request.request_id) ||
-        request.next_epoch == 0 ||
+        request.next_epoch == 0 || !compatible_gain_model(request.gain_profile,request.target_model) ||
         !known_execution_contract(request.execution_profile, request.command_semantics,
                                   request.gain_profile))
       throw std::invalid_argument(

@@ -110,7 +110,7 @@ void probe_contract(const fs::path& source) {
   inputs.enabled_sources = {InputSource::Remote};
   const std::array<std::pair<uint16_t, InputAction>, 4> pulses{{
       {sim_test::align_keys, InputAction::Align}, {sim_test::hold_keys, InputAction::Hold},
-      {sim_test::loco_keys, InputAction::AsapLoco}, {sim_test::cr7_keys, InputAction::AsapCr7}}};
+      {sim_test::loco_keys, InputAction::FoundationLoco}, {sim_test::cr7_keys, InputAction::AsapCr7}}};
   for (const auto& pulse : pulses) {
     InputHub hub(inputs, 250ms);
     const auto now = InputTime{} + 10s;

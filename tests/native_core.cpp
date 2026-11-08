@@ -130,7 +130,7 @@ void execution_regressions(Clock::time_point now) {
   active.sdk_write(now + 200ms, true, "asap_loco", 1);
   active.sdk_write(now + 202ms, true, "asap_loco", 1);
   check(
-      active.tail_seconds() > .0019 && active.confirm("asap_loco", 1) && active.sequence_matches(1),
+      active.tail_seconds() > .0019 && active.confirm("asap_loco", 1) && active.sequence_matches(1,"asap_loco"),
       "Actual TARGET_ACTIVE writes count and confirm");
   active.sdk_write(now + 243ms, true, "asap_loco", 1);
   check(active.tail_seconds() == 0, "A write gap beyond TTL breaks continuous active time");
@@ -143,17 +143,17 @@ void execution_regressions(Clock::time_point now) {
     active.sdk_write(now, true, "asap_loco", epoch);
     check(active.confirm("asap_loco", epoch), "Fresh same-model epoch can confirm");
   }
-  check(active.models().size() == 1 && !active.sequence_matches(3),
+  check(active.models().size() == 1 && !active.sequence_matches(3,"asap_loco"),
         "Repeated loco requests cannot impersonate a three-model sequence");
   active.begin("asap_cr7", 4);
   active.sdk_write(now, true, "asap_loco", 3);
   check(!active.confirm("asap_cr7", 4), "Previous epoch write cannot confirm next model");
   active.sdk_write(now, true, "asap_cr7", 4);
-  check(active.confirm("asap_cr7", 4) && active.sequence_matches(2), "Ordered second model");
+  check(active.confirm("asap_cr7", 4) && active.sequence_matches(2,"asap_loco"), "Ordered second model");
   active.begin("asap_loco", 5);
-  check(!active.sequence_matches(3), "Pending third model cannot count");
+  check(!active.sequence_matches(3,"asap_loco"), "Pending third model cannot count");
   active.sdk_write(now, true, "asap_loco", 5);
-  check(active.confirm("asap_loco", 5) && active.sequence_matches(3) &&
+  check(active.confirm("asap_loco", 5) && active.sequence_matches(3,"asap_loco") &&
             !active.confirm("asap_cr7", 4),
         "Ordered loco/CR7/loco with fresh epochs");
   bool threw = false;
@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
     check(!control.authorized(), "Construction is disarmed");
     check(control.stand(Positions{}, now), "Deliberate stand authorization");
     auto midpoint = control.local_target(now + 1s);
-    check(std::abs(midpoint[3] - .15) < 1e-12, "Measured-pose interpolation");
+    check(std::abs(midpoint[3] - stand_pose()[3]*.5) < 1e-12, "Measured-pose interpolation");
     check(control.mode() == ExecutionMode::Aligning, "Alignment takes full two seconds");
     control.local_target(now + 2s);
     check(control.mode() == ExecutionMode::Hold, "Alignment cannot start inference implicitly");
@@ -310,7 +310,7 @@ int main(int argc, char** argv) {
     LocalControl fast;
     fast.set_alignment_seconds(.25);
     fast.stand(Positions{}, now);
-    check(std::abs(fast.local_target(now + 125ms)[3] - .15) < 1e-12,
+    check(std::abs(fast.local_target(now + 125ms)[3] - stand_pose()[3]*.5) < 1e-12,
           "Explicit simulation alignment duration");
     check(fast.mode() == ExecutionMode::Aligning, "Configured alignment still waits full duration");
     fast.local_target(now + 250ms);

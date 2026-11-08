@@ -450,6 +450,7 @@
   "damping": "阻尼",
   "align": "姿态对齐",
   "hold": "保持站姿",
+  "foundationloco": "FoundationLoco",
   "asap_loco": "切换 ASAP Loco",
   "asap_cr7": "切换 ASAP CR7",
   "clear_fault": "清除故障",
@@ -525,6 +526,7 @@
   "Engineering workstation · ROS2 gateway v1 · G1 29 DOF": "工程工作站 · ROS2 Gateway v1 · G1 29 自由度",
   "CONTROL READY": "可启用控制",
   "TELEMETRY CONNECTION": "遥测连接",
+  "Requested state": "请求状态",
   "preparing": "策略准备中",
   "fault": "故障"
 }

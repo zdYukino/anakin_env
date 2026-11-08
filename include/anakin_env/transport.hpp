@@ -17,6 +17,7 @@ using LowState = unitree_hg::msg::dds_::LowState_;
 using LowCommand = unitree_hg::msg::dds_::LowCmd_;
 using Wireless = unitree_go::msg::dds_::WirelessController_;
 using Sport = unitree_go::msg::dds_::SportModeState_;
+using SecondaryImu = unitree_hg::msg::dds_::IMUState_;
 struct OdometrySample {
   std::array<float, 3> position{}, velocity{};
   Clock::time_point acquired{};
@@ -44,17 +45,21 @@ class NativeTransport {
   bool write(const LowCommand& command);
   uint64_t bad_packets() const { return bad_.load(); }
   uint64_t resets() const { return resets_.load(); }
+  uint64_t bad_torso_packets() const { return bad_torso_.load(); }
 
  private:
   mutable std::mutex mutex_;
   FeedbackTracker feedback_;
+  TorsoTracker torso_;
   std::function<void(const RemoteSample&)> remote_sink_;
   RemoteSample remote_;
   OdometrySample odometry_;
   std::atomic<uint64_t> bad_{0}, resets_{0};
+  std::atomic<uint64_t> bad_torso_{0};
   bool started_ = false, wireless_topic_ = false;
   std::unique_ptr<unitree::robot::ChannelPublisher<LowCommand>> publisher_;
   std::unique_ptr<unitree::robot::ChannelSubscriber<LowState>> state_subscriber_;
+  std::unique_ptr<unitree::robot::ChannelSubscriber<SecondaryImu>> torso_subscriber_;
   std::unique_ptr<unitree::robot::ChannelSubscriber<Wireless>> remote_subscriber_;
   std::unique_ptr<unitree::robot::ChannelSubscriber<Sport>> odometry_subscriber_;
 };

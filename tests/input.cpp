@@ -212,7 +212,7 @@ void remote_contracts(const fs::path& configs) {
   auto now = start();
   const std::vector<std::pair<uint16_t, InputAction>> routes{
       {0x1001, InputAction::AsapCr7}, {0x1003, InputAction::Hold},
-      {0x4001, InputAction::AsapLoco}, {0x4003, InputAction::Disarmed},
+      {0x4001, InputAction::FoundationLoco}, {0x4003, InputAction::Disarmed},
       {0x0403, InputAction::Align}, {0x0803, InputAction::ClearFault},
       {0x8000, InputAction::MotionToggle}, {0x1000, InputAction::HeightUp},
       {0x4000, InputAction::HeightDown}};
@@ -377,6 +377,34 @@ void sdl(const fs::path& configs) {
   SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS);
 }
 
+void foundation_inputs(const fs::path& configs) {
+  auto config = load_input_config(configs / "inputs.yaml");
+  config.primary = InputSource::Web;
+  InputHub hub(config,250ms);
+  auto now = start();
+  hub.select_policy_model(PolicyModel::FoundationLoco);
+  hub.submit(web(now,InputAction::MotionToggle));
+  hub.poll(now);
+  auto sticks = web(now += 1ms);
+  sticks.axes = {1.f,1.f,1.f,0.f};
+  hub.submit(sticks);
+  auto input = hub.poll(now).snapshot;
+  check(input.velocity == std::array<double,3>{2.,-2.,-1.}, "Foundation uses independent full per-axis requested ranges");
+  const auto height = input.height;
+  sticks.acquired = now += 1ms; sticks.action = InputAction::HeightUp; hub.submit(sticks);
+  check(hub.poll(now).snapshot.height == height, "Foundation ignores unsupported height actions");
+  hub.select_policy_model(PolicyModel::AsapLoco);
+  input = hub.snapshot(now);
+  check(input.velocity == std::array<double,3>{.5,-.5,-1.}, "Explicit ASAP retains legacy velocity scales on the same raw input");
+  sticks.acquired = now += 1ms; hub.submit(sticks);
+  check(hub.poll(now).snapshot.height == height+config.height_step, "Legacy height control remains available");
+  config.policy_overrides.at(PolicyModel::FoundationLoco).velocity_axes[0].scale = 1.3;
+  InputHub custom(config,250ms); custom.select_policy_model(PolicyModel::FoundationLoco);
+  custom.submit(web(now += 1ms,InputAction::MotionToggle)); custom.poll(now);
+  sticks.acquired = now += 1ms; sticks.action.reset(); custom.submit(sticks);
+  check(custom.poll(now).snapshot.velocity[0] == 1.3, "Foundation per-axis limits remain configurable");
+}
+
 void inspect(const fs::path& configs) {
   const auto config = load_input_config(configs / "inputs.yaml");
   SdlGamepad adapter(config.gamepad_device_index, config.gamepad_mappings);
@@ -400,7 +428,7 @@ int main(int argc, char** argv) {
     check(argc == 3, "Usage: anakin_env_input_test mapper|web|sdl|remote CONFIG_DIR");
     const auto configs = fs::canonical(argv[2]);
     const std::string suite = argv[1];
-    if (suite == "mapper") mapper(configs);
+    if (suite == "mapper") { mapper(configs); foundation_inputs(configs); }
     else if (suite == "web") web_contracts(configs);
     else if (suite == "sdl") sdl(configs);
     else if (suite == "remote") remote_contracts(configs);

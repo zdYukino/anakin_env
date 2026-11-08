@@ -103,19 +103,19 @@ void reach(StateMachine& machine, State state) {
   if (state == State::Align) return;
   machine.dispatch({Event::completion(EventKind::AlignmentComplete, machine.snapshot().generation)});
   if (state == State::Hold) return;
-  machine.dispatch({Event::manual(State::AsapLoco)});
+  machine.dispatch({Event::manual(state == State::FoundationLoco ? State::FoundationLoco : State::AsapLoco)});
   finish_policy(machine, 10);
-  if (state == State::AsapLoco) return;
+  if (state == State::AsapLoco || state == State::FoundationLoco) return;
   machine.dispatch({Event::manual(State::AsapCr7)});
   finish_policy(machine, 11);
 }
 bool real_edge(State from, State to) {
   if (from == to || to == State::Damping) return true;
   if (to == State::Disarmed) return from != State::Disarmed;
+  const auto policy = [](State s) { return s == State::FoundationLoco || s == State::AsapLoco || s == State::AsapCr7; };
   return (from == State::Disarmed && to == State::Align) ||
-         (from == State::Hold && to == State::AsapLoco) ||
-         (from == State::AsapLoco && to == State::AsapCr7) ||
-         (from == State::AsapCr7 && to == State::AsapLoco);
+         (from == State::Hold && (to == State::FoundationLoco || to == State::AsapLoco)) ||
+         (policy(from) && policy(to));
 }
 
 void state_contracts(const fs::path& configs) {
@@ -140,7 +140,7 @@ void state_contracts(const fs::path& configs) {
         } else {
           check(result.decision == Decision::Accepted && machine.snapshot().requested_state == target,
                 description + " accepts the configured edge");
-          if (target == State::AsapLoco || target == State::AsapCr7) {
+          if (target == State::AsapLoco || target == State::AsapCr7 || target == State::FoundationLoco) {
             check(result.after.state == State::Preparing && has(result, Action::RequestPolicy) &&
                   result.after.effective_state == source && !result.after.transaction &&
                   result.inference_allowed && result.after.inference_phase == InferencePhase::Preparing,
@@ -192,10 +192,10 @@ void state_contracts(const fs::path& configs) {
     check(machine.dispatch({done, Event::manual(State::AsapCr7)}).decision == Decision::Idempotent &&
           machine.snapshot().state == State::AsapCr7, "A legal same-mode manual request suppresses automatic completion");
     const auto back = machine.dispatch({done});
-    check(back.after.state == State::Preparing && back.after.requested_state == State::AsapLoco &&
+    check(back.after.state == State::Preparing && back.after.requested_state == State::FoundationLoco &&
           back.after.effective_state == State::AsapCr7 && has(back, Action::RequestPolicy), "Both modes auto CR7 -> loco transaction");
     const auto pending_generation = machine.snapshot().generation;
-    const auto repeat = machine.dispatch({Event::manual(State::AsapLoco)});
+    const auto repeat = machine.dispatch({Event::manual(State::FoundationLoco)});
     check(repeat.decision == Decision::Idempotent && repeat.after.generation == pending_generation && repeat.actions.empty(),
           "Repeating pending policy request does not initialize again");
     finish_policy(machine, 20);
@@ -360,13 +360,13 @@ void config_contracts(const fs::path& configs) {
   check(changed.dispatch({}).after.state == State::Align, "YAML changes automatic event behavior");
 
   const auto inputs = load_input_config(input_path);
-  check(!inputs.primary && inputs.web_actions.size() == 11, "Automatic arbitration and YAML web actions are the default");
+  check(!inputs.primary && inputs.web_actions.size() == 12, "Automatic arbitration and YAML web actions are the default");
   // Exact shoulder sets remain distinct typed values for the Stage B mapper.
   const std::map<std::pair<Button, uint8_t>, InputAction> controller_expected{
       {{Button::Down, shoulder_l1 | shoulder_r1}, InputAction::Disarmed},
       {{Button::X, shoulder_l1 | shoulder_r1}, InputAction::Align},
       {{Button::Up, shoulder_l1 | shoulder_r1}, InputAction::Hold},
-      {{Button::Down, shoulder_r1}, InputAction::AsapLoco},
+      {{Button::Down, shoulder_r1}, InputAction::FoundationLoco},
       {{Button::Up, shoulder_r1}, InputAction::AsapCr7},
       {{Button::Y, shoulder_l1 | shoulder_r1}, InputAction::ClearFault},
       {{Button::Left, 0}, InputAction::MotionToggle}, {{Button::Up, 0}, InputAction::HeightUp},

@@ -2,11 +2,13 @@
 #include <anakin_env/gate.hpp>
 #include <unitree/idl/hg/LowCmd_.hpp>
 #include <unitree/idl/hg/LowState_.hpp>
+#include <unitree/idl/hg/IMUState_.hpp>
 namespace anakin::env {
 uint32_t crc_words(const uint32_t* words, size_t count);
 uint32_t command_crc(const unitree_hg::msg::dds_::LowCmd_& command);
 bool valid_state_crc(const unitree_hg::msg::dds_::LowState_& state);
 Frame decode_state(const unitree_hg::msg::dds_::LowState_& state);
+sensor_msgs::msg::Imu decode_torso_imu(const unitree_hg::msg::dds_::IMUState_& state);
 struct PdReference {
   Positions q{}, dq{}, kp{}, kd{}, tau{};
 };

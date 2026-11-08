@@ -1,5 +1,6 @@
 #include <anakin_env/native_codec.hpp>
 #include <anakin_sdk/simulation_profile.hpp>
+#include <anakin_sdk/torso_imu.hpp>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -49,6 +50,22 @@ void finalize_command(unitree_hg::msg::dds_::LowCmd_& command) {
   command.crc() = command_crc(command);
 }
 bool valid_state_crc(const unitree_hg::msg::dds_::LowState_& s) { return s.crc() == native_crc(s); }
+sensor_msgs::msg::Imu decode_torso_imu(const unitree_hg::msg::dds_::IMUState_& state) {
+  sensor_msgs::msg::Imu imu;
+  imu.header.frame_id = torso_imu_frame;
+  imu.orientation.w = state.quaternion()[0];
+  imu.orientation.x = state.quaternion()[1];
+  imu.orientation.y = state.quaternion()[2];
+  imu.orientation.z = state.quaternion()[3];
+  imu.angular_velocity.x = state.gyroscope()[0];
+  imu.angular_velocity.y = state.gyroscope()[1];
+  imu.angular_velocity.z = state.gyroscope()[2];
+  imu.linear_acceleration.x = state.accelerometer()[0];
+  imu.linear_acceleration.y = state.accelerometer()[1];
+  imu.linear_acceleration.z = state.accelerometer()[2];
+  if (!valid_torso_measurement(imu)) throw std::runtime_error("Malformed direct torso IMU measurement");
+  return imu;
+}
 Frame decode_state(const unitree_hg::msg::dds_::LowState_& s) {
   if (!valid_state_crc(s)) throw std::runtime_error("LowState CRC mismatch");
   Frame f;

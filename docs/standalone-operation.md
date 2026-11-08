@@ -101,7 +101,8 @@ Xbox 的 LB/RB 对应逻辑 L1/R1，LT/RT 独立采样为 0..1 模拟扳机。`g
 | 紧急停止 | 急停按钮，或虚拟 A/B | A 或 B，任意肩键组合，持续有效 |
 | Align | 状态按钮 | L1+R1+X |
 | Hold | 状态按钮 | L1+R1+Up |
-| ASAP Loco | 状态按钮 | R1+Down |
+| FoundationLoco（默认行走） | 状态按钮 | 仅 R1+Down |
+| ASAP Loco（旧行走） | 状态按钮，显式动作 `asap_loco` | 保留旧模式，无新增默认组合 |
 | ASAP CR7 | 状态按钮 | R1+Up |
 | 清除 Fault | 状态按钮 | L1+R1+Y |
 | 移动开关 | 运动按钮，或虚拟无肩键+Left | 无肩键+Left |
@@ -110,14 +111,17 @@ Xbox 的 LB/RB 对应逻辑 L1/R1，LT/RT 独立采样为 0..1 模拟扳机。`g
 
 普通组合精确匹配肩键；同时按 L1+R1 不会冒充“仅 R1”。Unitree 原始 R1 在 bit0、L1 在 bit1，由适配器转换为统一逻辑位。启动或重新连接时已按住的普通按键不会伪造新按下沿，先松开再按；A/B 停止仍优先。输入断开后保留当前模式、策略和已授权输出，清零速度与移动开关；重连后需要重新启用移动。旧自定义配置中的 `source_loss: fault` 只为兼容而接受，启动时会提示该值已不生效，断连行为与 `zero_motion_keep_mode` 一致。
 
+FoundationLoco 的每轴默认范围为前后/横移各 ±2m/s、转向 ±1rad/s，在 `inputs.yaml` 的 `motion.policy_overrides.foundationloco.velocity_axes` 调整。其 `height_control: false`，网页在该模式禁用高度控件；旧策略保留原输入配置。参数随启动加载，不热更新。
+
 ## 模式、输出与实机顺序
 
 | 状态 | ROS 状态输出（默认） | LowCmd（默认） |
 | --- | --- | --- |
 | Disarmed | 开 | 关；先撤销本地许可，必要时释放已有命令 |
 | Damping | 开 | 已有权限时发送阻尼 |
-| Align | 开 | 从新鲜实测姿态插值至固定站立姿态 |
-| Hold | 开 | 固定站立 PD |
+| Align | 开 | 从新鲜实测姿态插值至 Foundation 默认 29 关节姿态，使用对应 PD 参数 |
+| Hold | 开 | Foundation 默认姿态和 PD 参数 |
+| FoundationLoco | 开 | checkpoint 逐关节动作尺度产生的 29 关节 PD 参考 |
 | ASAP Loco | 开 | 原模型最终 PD 参考 |
 | ASAP CR7 | 开 | 原模型最终 PD 参考 |
 | Preparing（内部） | 开 | 从 Hold 保持固定站立；策略切换时短暂沿用仍有效的上次已写目标，其余情况阻尼；收到新事务目标后使用匹配目标 |
@@ -125,29 +129,33 @@ Xbox 的 LB/RB 对应逻辑 L1/R1，LT/RT 独立采样为 0..1 模拟扳机。`g
 
 这些开关、命令来源、进入/退出动作、守卫和普通自动转换由对应 YAML 的 `states`、`manual_transitions`、`automatic_transitions`、`system_transitions` 定义。关闭输出时先撤销目标和许可；只有拥有权限/此前实际发送过命令时才发送全零、禁用的释放包。实机只读启动和未拥有权限的退出不会先写一个零增益包。
 
-仿真在六个业务状态之间允许直接请求。Align 完成自动进入 Hold；CR7 的 `motion_done` 自动申请新的 Loco 事务。普通手动请求优先于普通自动事件，停止/故障优先级最高；Fault 必须先清除。
+仿真在七个业务状态之间允许直接请求，策略请求经过 Preparing。启动仍为 Disarmed，默认行走入口是 FoundationLoco。Align 完成自动进入 Hold；CR7 的 `motion_done` 自动申请新的 FoundationLoco 事务。普通手动请求优先于普通自动事件，停止/故障优先级最高；Fault 必须先清除。
 
-MC 策略间请求使用统一的直接切换，新策略在下一有效状态帧输出；后台历史准备不阻塞切换。新目标到达前，仅可沿用上次实际写入、尚未过期的旧策略目标，旧目标不会冒充新事务回执。CR7 自动返回 Loco 时会屏蔽此前保持的移动开关和速度指令；进入 Loco 后先将摇杆回中，再次推动才恢复运动。Loco 未由策略控制的关节使用 G1 基础 PD 返回 Hold 站姿；其他策略未控制的关节保持切换时的实测姿态。站姿目标不能保证机体在世界坐标中完全不移动。
+MC 策略间请求使用 Preparing/direct 事务；Hold → 行走保留 10 个有效控制步预热和 10 步目标插值，在 50Hz 下约 0.4 秒。新目标到达前，仅可沿用上次实际写入、尚未过期的旧策略目标，旧目标不会冒充新事务回执。CR7 自动返回 FoundationLoco 时会屏蔽此前保持的移动开关和速度指令；先将摇杆回中，再次推动才恢复运动。Foundation 控制 29 个关节；旧 ASAP 策略继续使用各自的观测、历史、动作和未控制关节补全规则。站姿目标不能保证机体在世界坐标中完全不移动。
 
-实机合法主链为 `Disarmed → Align → Hold → ASAP Loco ↔ ASAP CR7`；Align 完成后自动到 Hold。活动状态的停止/Disarmed 请求经过 Damping 后进入 Disarmed。初始 Disarmed 只接收/发布有效状态，不自动争抢权限；点击网页 Align 或按 L1+R1+X 才启动异步 CheckMode / 必要的 ReleaseMode / 再 CheckMode。RPC 具备单次超时和总期限，不阻塞 2 ms 控制锁。取消立即撤销本地许可，迟到的成功不能启动旧对齐；程序不会自动 SelectMode 或恢复出厂运动服务。失败后清除 Fault 回到 Disarmed，再以新的 Align 请求重新检查。
+实机配置的主链为 `Disarmed → Align → Hold → FoundationLoco`，Hold 也保留显式 ASAP Loco 入口；FoundationLoco、ASAP Loco、ASAP CR7 按 YAML 允许互切，CR7 完成默认返回 FoundationLoco。Align 完成后自动到 Hold。活动状态的停止/Disarmed 请求经过 Damping 后进入 Disarmed。初始 Disarmed 只接收/发布有效状态，不自动争抢权限；点击网页 Align 或按 L1+R1+X 才启动异步 CheckMode / 必要的 ReleaseMode / 再 CheckMode。RPC 具备单次超时和总期限，不阻塞 2 ms 控制锁。取消立即撤销本地许可，迟到的成功不能启动旧对齐；程序不会自动 SelectMode 或恢复出厂运动服务。失败后清除 Fault 回到 Disarmed，再以新的 Align 请求重新检查。本轮仅在仿真中验证部署链路，没有真机上电验收。
 
 默认 `real.yaml` 的 `allow_fallen: true` 和 `enforce_measured_joint_limits: false` 不以基座倾角、基座高度或实测关节角限制对齐、状态切换及运行输出；`max_tilt_radians` 和 `min_base_height` 在此配置下不生效。反馈完整性、新鲜度、输入、权限和故障处理仍按 real 配置执行。自定义 real 配置可重新开启现有关节限位或姿态检查。该配置同样用于 `--sim --real-checks`；允许从倒地姿态发出对齐命令不代表机器人能够自行站起。
 
 Preparing 会允许 MC 在匹配的新反馈上预热；该消息的 `execution_authorized` 是推理许可，电机写入另外检查当前事务、新鲜目标、输入停止条件、YAML 输出及后端权限。完成准备还需要当前 TARGET_ACTIVE 的 SDK writer 回执。接收、校验、SDK Write 成功都不等同于执行器实际执行。
 
+SDK schema 4 保留原 pelvis `imu`，新增直接来自 `rt/secondary_imu` 的 `torso_imu`。FoundationLoco 只使用直接胸部数据；`guards.torso_imu_max_age_ms: 20` 与 `torso_joint_max_skew_ms: 10` 在 sim/real YAML 可配置，表示 ENV 接收时间的 age/skew 上限，MC 加入本地持有时间。缺失或无效时拒绝进入，Preparing 有限超时，活动 Foundation 数据过期明确 Fault，最终 SDK 写入前复查；不自动使用 pelvis/FK 替代，也不自动转入旧策略。旧策略继续使用 pelvis 数据。
+
 仿真与实机共用 `g1_sdk_pd_v1` / `PD_REFERENCE` 和同一个 HG q/dq/Kp/Kd/tau、模式、CRC 编码路径。保留原模型、动作缩放和按实际产出模型选取的增益；不把仿真参考投影到机械角度界限，不新增仿真补偿。实机新鲜度、姿态和可用实测高度等守卫仍由实机 YAML 决定。
 
 ## 软件检查与用户验收
 
-软件检查可在不启动 ROS/DDS 节点和模拟器的情况下执行：
+在 AnakinC 根目录，可不启动 ROS/DDS 节点和模拟器执行软件检查：
 
 ```sh
-ctest --test-dir /home/zdyukino/workspace/anakin_env/build/anakin_env -L offline --output-on-failure --no-tests=error
-ctest --test-dir /home/zdyukino/workspace/anakin_mc/build/anakin_mc -L offline --output-on-failure --no-tests=error
+ctest --test-dir anakin_env/build/anakin_env -L offline --output-on-failure --no-tests=error
+ctest --test-dir anakin_mc/build/anakin_mc -L offline --output-on-failure --no-tests=error
 ```
 
 已注册测试包含配置/安装路径、状态机、网页租约/仲裁、注入 SDL/记录遥控、生产控制器和编码器、假的异步权限/写入生命周期、MC 等待门控、历史合约及 stub ELF 启动捕获。它们不运行真实 SDK 客户端、Env/MC 节点、模拟器、probe、runner 或 reset，不证明仿真稳定性或硬件可靠性。
 
 旧的有限集成夹具仅在显式 `scripts/integration_run.sh --offline-test [--demo-switch]` 中运行；它是带 `OFFLINE_FIXTURE` 标签的无物理、无 SDK 通道 ROS 夹具，不是正常 Env。显式 `--sim-test` 是专用的原生仿真测试工具，可能启动其自有模拟器/MC/Env/probe，测试工具自己拥有 `--duration`、证据和进程清理；这些参数不再传给正常 Env。工具仅在用户主动选择时运行，不属于默认软件检查。其 `--reset-at-start` 是显式测试选项，默认关闭；正常三终端流程中只由用户在模拟器里手动 reset。
 
-用户实际仿真/实机验收应检查所需姿态/策略转换、停止、来源丢失、网卡/固件/里程计、接管和命令效果。没有强加固定 30 秒或三次 reset 的完成条件。本次交付的软件构建/离线检查与尚未执行的仿真、硬件验收分别记录；历史 checkpoint 文档保留历史结果，不代表当前启动方式或当前验收结论。
+用户实际仿真/实机验收应检查所需姿态/策略转换、停止、来源丢失、网卡/固件/里程计、接管和命令效果。没有强加固定 30 秒或三次 reset 的完成条件。本次交付的构建/离线检查、仿真链路采集、人工质量验收和硬件验收分别记录；历史 checkpoint 文档保留历史结果，不代表当前启动方式或当前验收结论。
+
+当前 FoundationLoco 正常入口、模拟器内收包诊断、本轮链路记录与 `pending_user` 人工验收清单见 [FoundationLoco 部署手册](../../docs/foundationloco-deployment.md)。
