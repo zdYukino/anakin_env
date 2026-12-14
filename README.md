@@ -45,3 +45,5 @@ flowchart LR
 代码依据：[入口](em_run.sh)、[配置/状态机](src/state_machine.cpp)、[生产控制器](src/runtime.cpp)、[原生节点](src/native_node.cpp)、[传输](src/transport.cpp)、[异步实机权限](src/authority.cpp)、[安装规则](CMakeLists.txt)。显式无 SDK 的 ROS 夹具保留在 [integration_run.sh](scripts/integration_run.sh) 的测试路由中。
 
 [原生检查点](docs/native-checkpoint.md)与[后续审查记录](docs/review-fixes-20261027.md)保留历史证据。当前软件检查不代替用户实际仿真或硬件验收，尚未声称策略稳定性、物理停止或设备接管已通过硬件测试。
+
+离线 ROS 回归使用 `python3 tests/offline_regression.py <场景> --workspace <工作区>`。场景可选 `launcher`（子进程清理）、`protocol`（协议故障）或 `restart`（保留 MC 并重启环境）。工作区应包含 install 下的三个包，父目录包含 anakin_env 和 anakin_mc。
