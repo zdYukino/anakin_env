@@ -942,7 +942,7 @@ export default function App() {
                 <span>
                   {t('Numeric notation')}
                   <small>
-                    {t('Large or very small values automatically use scientific notation')}
+                    {t('Choose fixed decimal places or scientific notation')}
                   </small>
                 </span>
                 <select
@@ -953,7 +953,7 @@ export default function App() {
                     telemetry.emit();
                   }}
                 >
-                  <option value="fixed">{t('Fixed / automatic')}</option>
+                  <option value="fixed">{t('Fixed')}</option>
                   <option value="scientific">{t('Scientific')}</option>
                 </select>
               </label>

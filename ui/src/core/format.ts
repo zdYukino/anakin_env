@@ -5,9 +5,14 @@ export function formatNumber(
   notation: Notation = 'fixed',
 ): string {
   if (value === undefined || !Number.isFinite(value)) return '—';
-  return notation === 'scientific' ||
-    Math.abs(value) >= 1e7 ||
-    (value !== 0 && Math.abs(value) < 10 ** -Math.max(6, precision))
-    ? value.toExponential(precision)
+  if (notation === 'scientific') return value.toExponential(precision);
+  // toFixed itself switches to exponential notation at 1e21.
+  const fixed = Math.abs(value) >= 1e21
+    ? value.toLocaleString('en-US', {
+        useGrouping: false,
+        minimumFractionDigits: precision,
+        maximumFractionDigits: precision,
+      })
     : value.toFixed(precision);
+  return Number(fixed) === 0 && fixed.startsWith('-') ? fixed.slice(1) : fixed;
 }
