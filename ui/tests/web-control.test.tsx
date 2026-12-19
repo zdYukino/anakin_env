@@ -271,3 +271,109 @@ it('waits for activation across an older periodic status and bounds the wait', (
   expect(telemetry.webRequested).toBe(false);
   expect(socket.sent.at(-1)?.operation).toBe('release');
 });
+
+it('reports factory mode and local permission separately from browser ownership', () => {
+  const send = (factory: string, local: boolean, valid = true, id?: number) =>
+    telemetry.packet(status({
+      runtime_mode: 'real',
+      factory_mode: factory,
+      factory_fsm_id: id,
+      factory_mode_valid: valid,
+      authority_owned: local,
+      owned: !local,
+      enabled: false,
+    }));
+  const topic = '/anakin/state';
+  for (const t of [1, 1.5]) {
+    telemetry.ingest({ topic, t, values: {} });
+    telemetry.snapshot({ topic, t, clock: 'source', data: { sdk_publish_count: 500 * t } });
+  }
+  send('ai', false);
+  render(<App />);
+  expect(screen.getByText('Factory motion mode')).toBeTruthy();
+  expect(screen.getByText('Control owner')).toBeTruthy();
+  expect(screen.getByText('Factory motion state')).toBeTruthy();
+  for (const [id, label] of [[0, 'Zero torque'], [1, 'Damping'], [500, 'Locomotion (Start)'], [999, 'UNKNOWN']] as const) {
+    act(() => send('ai', false, true, id));
+    expect(screen.getByText(`${label} · FSM ${id}`)).toBeTruthy();
+  }
+  act(() => send('ai', false));
+  expect(screen.queryByText(/ · FSM /)).toBeNull();
+  expect(screen.getByText('ai')).toBeTruthy();
+  expect(screen.getByText('UNITREE')).toBeTruthy();
+  expect(screen.getByText('LOWCMD RATE')).toBeTruthy();
+  expect(screen.getByText('500.0')).toBeTruthy();
+  expect(screen.queryByText('BASE HEIGHT')).toBeNull();
+  telemetry.mode = 'HISTORY';
+  expect(telemetry.authority.owner).toBe('UNKNOWN');
+  telemetry.mode = 'LIVE';
+  act(() => telemetry.packet(status({ runtime_mode: 'sim' })));
+  expect(telemetry.authority.owner).toBe('UNKNOWN');
+  act(() => telemetry.packet(status({ runtime_mode: 'sim', mode: 'sim', factory_mode: 'ai',
+    factory_mode_valid: true, factory_fsm_id: 0, authority_owned: false })));
+  expect(telemetry.authority).toEqual({ factory: 'ai', owner: 'UNITREE', fsmId: 0 });
+  act(() => send('', true));
+  expect(screen.getByText('ANAKIN (LOCAL)')).toBeTruthy();
+  act(() => send('', false));
+  expect(screen.getByText('UNCLAIMED')).toBeTruthy();
+  act(() => send('ai', true));
+  expect(screen.getByText('AUTHORITY CONFLICT')).toBeTruthy();
+  act(() => send('', false, false));
+  expect(telemetry.authority.owner).toBe('UNKNOWN');
+  act(() => send('ai', false));
+  act(() => vi.advanceTimersByTime(400));
+  expect(telemetry.authority.owner).toBe('UNKNOWN');
+  fireEvent.click(screen.getByRole('button', { name: 'Workbench' }));
+  expect(screen.getByText('LOWCMD RATE')).toBeTruthy();
+  expect(screen.queryByText('BASE HEIGHT')).toBeNull();
+});
+
+it('routes simulator buttons, combinations, sticks and keyboard through LowState only', () => {
+  telemetry.activateWeb();
+  telemetry.packet(status({ owned: true, leased: true, sim_remote: true, mode: 'sim', runtime_mode: 'sim' }));
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open virtual Joy' }));
+  expect(socket.sent.at(-1)).toMatchObject({ operation: 'remote', keys: 0, axes: [0, 0, 0, 0] });
+  const joy = within(screen.getByRole('dialog', { name: 'Virtual Joy' }));
+  const button = (name: string) => joy.getByRole('button', { name });
+  const keys = ['R1', 'L1', 'Start', 'Select', 'R2', 'L2', 'F1', 'F3',
+    'A', 'B', 'X', 'Y', '↑', '→', '↓', '←'];
+  keys.forEach((name, bit) => {
+    if (bit < 2) fireEvent.click(button(name));
+    else fireEvent.pointerDown(button(name), { button: 0, pointerId: 1 });
+    expect(socket.sent.at(-1)).toMatchObject({ operation: 'remote', keys: 1 << bit });
+    if (bit < 2) fireEvent.click(button(name));
+    else fireEvent.pointerUp(button(name), { pointerId: 1 });
+    expect(socket.sent.at(-1)?.keys).toBe(0);
+  });
+  const codes = ['KeyD', 'KeyS', 'KeyJ', 'KeyI', 'KeyQ', 'KeyE', 'KeyX'];
+  for (const code of codes) fireEvent.keyDown(window, { code });
+  act(() => vi.advanceTimersByTime(60));
+  expect(socket.sent.at(-1)).toMatchObject({ operation: 'remote', axes: [1, -1, -1, 1], keys: 0x403 });
+  for (const code of codes) fireEvent.keyUp(window, { code });
+  expect(socket.sent.at(-1)).toMatchObject({ axes: [0, 0, 0, 0], keys: 0 });
+  expect(socket.sent.slice(1).every((packet) => packet.operation === 'remote')).toBe(true);
+  fireEvent.click(button('Close virtual Joy'));
+  expect(socket.sent.at(-1)).toMatchObject({ operation: 'input', axes: [0, 0, 0, 0] });
+});
+
+it('does not replay held simulator inputs after a direct state command', () => {
+  telemetry.activateWeb();
+  telemetry.packet(status({ owned: true, leased: true, sim_remote: true, mode: 'sim', runtime_mode: 'sim' }));
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open virtual Joy' }));
+  fireEvent.keyDown(window, { code: 'KeyW' });
+  fireEvent.keyDown(window, { code: 'KeyE' });
+  expect(socket.sent.at(-1)).toMatchObject({ operation: 'remote', keys: 1, axes: [0, 1, 0, 0] });
+  const commands = screen.getByRole('complementary', { name: 'Web commands' });
+  const first = socket.sent.length;
+  fireEvent.click(within(commands).getByRole('button', { name: 'disarmed' }));
+  expect(screen.queryByRole('dialog', { name: 'Virtual Joy' })).toBeNull();
+  act(() => vi.advanceTimersByTime(120));
+  const after = socket.sent.slice(first);
+  expect(after.filter((packet) => packet.action === 'disarmed')).toHaveLength(1);
+  expect(after.length).toBeGreaterThan(1);
+  for (const packet of after) {
+    expect(packet).toMatchObject({ operation: 'input', axes: [0, 0, 0, 0], shoulders: 0 });
+  }
+});

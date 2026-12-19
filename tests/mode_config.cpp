@@ -422,8 +422,11 @@ void resource_contracts(const fs::path& configs) {
   fixture["states"]["hold"]["outputs"]["ros_state"] = false;
   write(second / "share/anakin_env/config/sim.yaml", YAML::Dump(fixture));
   const auto selected = load_configuration(RuntimeMode::Sim, options);
-  check(selected.paths.install_prefix == second && !selected.mode.states.at(State::Hold).outputs.ros_state,
-        "Defaults follow selected ELF prefix from temporary cwd despite another ament overlay");
+  check(selected.paths.install_prefix == second && selected.mode.states.at(State::Hold).outputs.ros_state &&
+        selected.mode.real_checks && selected.mode.guards.strict_deadlines && selected.mode.guards.require_primary_input &&
+        !selected.inputs.primary && std::find(selected.inputs.enabled_sources.begin(), selected.inputs.enabled_sources.end(),
+          InputSource::Gamepad) == selected.inputs.enabled_sources.end(),
+        "Default simulation takes guards and FSM from real in the selected ELF prefix, without duplicate SDL");
   const auto real = load_configuration(RuntimeMode::Real, options);
   check(real.paths.inputs == selected.paths.inputs && real.mode.mode == RuntimeMode::Real,
         "Both modes use the same installed input YAML");
@@ -433,7 +436,7 @@ void resource_contracts(const fs::path& configs) {
   const auto checked = load_configuration(RuntimeMode::Sim, checked_options);
   check(checked.mode.mode == RuntimeMode::Sim && checked.mode.real_checks && checked.paths.real_checks &&
         *checked.paths.real_checks == second / "share/anakin_env/config/real.yaml" &&
-        checked.mode.transport.interface == "lo" && checked.mode.transport.sdk_domain == 31 &&
+        checked.mode.transport.interface == "lo" && checked.mode.transport.sdk_domain == 41 && checked.mode.transport.ros_domain == 177 &&
         checked.mode.transport.odometry_topic == selected.mode.transport.odometry_topic,
         "Real checks retain the selected loopback simulation transport");
   const auto& cg = checked.mode.guards;
@@ -515,13 +518,13 @@ void resource_contracts(const fs::path& configs) {
   options.input_config = second / "share/anakin_env/config/inputs.yaml";
   options.primary_input = InputSource::Gamepad;
   auto overridden = load_configuration(RuntimeMode::Sim, options);
-  check(!overridden.mode.states.at(State::Hold).outputs.ros_state &&
-        overridden.inputs.primary == InputSource::Gamepad && overridden.paths.install_prefix == first,
+  check(overridden.mode.states.at(State::Hold).outputs.ros_state &&
+        overridden.inputs.primary == InputSource::Remote && overridden.paths.install_prefix == first,
         "Explicit config/input/primary overrides are applied at startup");
-  fixture["states"]["hold"]["outputs"]["ros_state"] = true;
+  fixture["transport"]["sdk_domain"] = 42;
   write(*options.config, YAML::Dump(fixture));
-  check(!overridden.mode.states.at(State::Hold).outputs.ros_state &&
-        load_configuration(RuntimeMode::Sim, options).mode.states.at(State::Hold).outputs.ros_state,
+  check(overridden.mode.transport.sdk_domain == 41 &&
+        load_configuration(RuntimeMode::Sim, options).mode.transport.sdk_domain == 42,
         "File edits do not hot reload an existing typed configuration");
   options.config = first / "share/anakin_env/config/real.yaml";
   error([&] { load_configuration(RuntimeMode::Sim, options); }, "mode");

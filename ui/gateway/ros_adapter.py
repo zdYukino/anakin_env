@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import queue
+import socket
+import struct
 import threading
 import time
 import json
@@ -15,7 +18,10 @@ from .protocol import Client, read_path, safe_json, stamp_ns
 
 
 class Ros2Adapter:
-    def __init__(self):
+    def __init__(self, *, read_only=False):
+        self.read_only = read_only
+        self.remote_path = None if read_only else os.getenv("ANAKIN_SIM_REMOTE_SOCKET")
+        self.remote_active = False
         self.commands: queue.Queue = queue.Queue()
         self.ready = threading.Event()
         self.error: Exception | None = None
@@ -65,7 +71,8 @@ class Ros2Adapter:
             from std_msgs.msg import String
             from rclpy.qos import qos_profile_sensor_data, QoSProfile
 
-            self.control_publisher = node.create_publisher(String, "/anakin/web_input", QoSProfile(depth=32))
+            if not self.read_only:
+                self.control_publisher = node.create_publisher(String, "/anakin/web_input", QoSProfile(depth=32))
             self.control_subscription = node.create_subscription(
                 DiagnosticArray, "/anakin/input_state", self._control_feedback, qos_profile_sensor_data
             )
@@ -112,6 +119,29 @@ class Ros2Adapter:
             self.control_runtime = values
             self.control_received = time.monotonic()
 
+    def _authority_view(self, values, available):
+        # A browser lease and Env's local hardware authority are independent.
+        mode = values.get("runtime_mode")
+        if not available or mode not in ("real", "sim") or len(
+            self.node.get_publishers_info_by_topic("/anakin/input_state")
+        ) != 1:
+            mode = ""
+        valid = (mode in ("real", "sim") and values.get("factory_mode_valid") == "true"
+                 and "factory_mode" in values and values.get("authority_owned") in ("true", "false"))
+        raw = values.get("factory_fsm_id", "")
+        fsm_id = None
+        if valid and values["factory_mode"] and len(raw) <= 10 and raw.isascii() and raw.isdecimal():
+            fsm_id = int(raw)
+        return {
+            "runtime_mode": mode,
+            "sim_remote": (mode == "sim" and values.get("mode") == "sim"
+                           and not self.read_only and bool(self.remote_path)),
+            "factory_fsm_id": fsm_id,
+            "factory_mode_valid": valid,
+            "factory_mode": values["factory_mode"] if valid else "",
+            "authority_owned": mode in ("real", "sim") and values.get("authority_owned") == "true",
+        }
+
     def _control_view(self, client):
         values = self.control_runtime
         timeout = min(1.0, max(0.05, int(values.get("timeout_ms", "250")) / 1000))
@@ -128,6 +158,7 @@ class Ros2Adapter:
         if mine and available and values.get("session") and not owned:
             self._release_control(client)
         return {
+            **self._authority_view(values, available),
             "available": available,
             "timeout_ms": int(timeout * 1000),
             "sdk_publish_count": int(values.get("sdk_publish_count", "0")),
@@ -150,6 +181,8 @@ class Ros2Adapter:
         return self.call(lambda: self._control_view(client))
 
     def control(self, client, request):
+        if self.read_only:
+            raise ValueError("Robot control disabled in read-only mode")
         return self.call(lambda: self._control(client, request))
 
     def _control(self, client, request):
@@ -178,9 +211,38 @@ class Ros2Adapter:
             raise ValueError("Activate web control before sending input")
         elif "action" in request and (not view["owned"] or not view["actions"].get(request["action"], False)):
             raise ValueError("Action is not currently available")
+        if operation == "remote":
+            if not view["owned"] or not view["sim_remote"]:
+                raise ValueError("Virtual remote requires a leased simulation session")
+            try:
+                self._remote_send(struct.pack("<Hffff", request["keys"], *request["axes"]))
+            except OSError as exc:
+                self._release_control(client)
+                raise ValueError("Simulator remote is unavailable") from exc
+            self.remote_active = True
+            # Keep the existing Web lease alive, but only the simulator publishes
+            # the actual sample, via the raw LowState wireless remote field.
+            request = {"operation": "input"}
+        else:
+            self._remote_off()
         self.control_last = time.monotonic()
         self._publish_control(request)
         return self._control_view(client)
+
+    def _remote_send(self, data):
+        # The supervisor provides a private path scoped to this launch.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
+            sender.setblocking(False)
+            sender.sendto(data, self.remote_path)
+
+    def _remote_off(self):
+        if self.remote_active:
+            self.remote_active = False
+            try:
+                self._remote_send(b"off")
+            except OSError:
+                # The simulator independently expires old samples.
+                pass
 
     def _publish_control(self, request):
         from std_msgs.msg import String
@@ -198,6 +260,7 @@ class Ros2Adapter:
 
     def _release_control(self, client):
         if self.control_owner is client:
+            self._remote_off()
             self._publish_control({"operation": "release"})
             self.control_owner = None
             self.control_session = ""

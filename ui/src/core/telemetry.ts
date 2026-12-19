@@ -56,6 +56,7 @@ export class TelemetryStore {
   controlMessage = '';
   webRequested = false;
   webInput = neutralInput();
+  private remoteInput?: { keys: number; axes: WebInput['axes'] };
   private controlArrival = 0;
   private activationPendingUntil = 0;
   private controlTimer?: ReturnType<typeof setInterval>;
@@ -464,6 +465,7 @@ export class TelemetryStore {
         const control = decodeControlState(value);
         if (
           !control ||
+          (this.remoteInput && !control.simRemote) ||
           (this.control?.environment && control.environment !== this.control.environment)
         )
           this.releaseWeb();
@@ -528,6 +530,74 @@ export class TelemetryStore {
     }
     this.emit();
   }
+  private get liveRobotState() {
+    const arrival = this.snapshotArrival.get('/anakin/state');
+    return (
+      this.source === 'ros2' &&
+      this.mode === 'LIVE' &&
+      this.connection === 'CONNECTED' &&
+      arrival !== undefined &&
+      performance.now() - arrival <= 2000
+    );
+  }
+  get authority(): { factory: string; owner: string; fsmId?: number } {
+    const state = this.control;
+    const unknown = { factory: 'UNKNOWN', owner: 'UNKNOWN' };
+    if (
+      !this.liveRobotState ||
+      !state?.available ||
+      performance.now() - this.controlArrival > state.timeoutMs
+    )
+      return unknown;
+    if (
+      (state.runtimeMode !== 'real' && state.runtimeMode !== 'sim') ||
+      state.factoryMode === undefined ||
+      state.authorityOwned === undefined
+    )
+      return unknown;
+    // The browser lease (owned) is independent of Env's hardware permission.
+    const owner = state.factoryMode
+      ? state.authorityOwned
+        ? 'AUTHORITY CONFLICT'
+        : 'UNITREE'
+      : state.authorityOwned
+        ? 'ANAKIN (LOCAL)'
+        : 'UNCLAIMED';
+    return { factory: state.factoryMode || 'NO ACTIVE MODE', owner,
+      fsmId: state.factoryMode ? state.factoryFsmId : undefined };
+  }
+  get lowCmdHz(): number | undefined {
+    if (!this.liveRobotState) return;
+    // Count successful Env writes over the last second of source time. Gateway
+    // snapshots are downsampled, so counting received frames would under-report.
+    const rows = this.snapshots.get('/anakin/state');
+    if (!rows?.length) return;
+    const latest = rows[rows.length - 1];
+    let start = latest;
+    let firstCount: number | undefined;
+    let lastCount: number | undefined;
+    let session: string | undefined;
+    for (let i = rows.length - 1; i >= 0; --i) {
+      const row = rows[i];
+      if (row.clock !== 'source' || !isRecord(row.data)) break;
+      const count = row.data.sdk_publish_count;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) break;
+      const id = JSON.stringify([row.data.env_instance_id, row.data.session_id]);
+      if (
+        firstCount !== undefined &&
+        (session !== id || count > firstCount || row.t >= start.t || start.t - row.t > 1)
+      )
+        break;
+      session = id;
+      lastCount ??= count;
+      firstCount = count;
+      start = row;
+      if (latest.t - start.t >= 1) break;
+    }
+    const seconds = latest.t - start.t;
+    if (seconds >= 0.2 && firstCount !== undefined && lastCount !== undefined)
+      return (lastCount - firstCount) / seconds;
+  }
   get canWebControl() {
     return (
       this.source === 'ros2' &&
@@ -564,7 +634,10 @@ export class TelemetryStore {
         this.emit();
         return;
       }
-      this.sendControl({ operation: 'input', ...this.webInput });
+      if (this.remoteInput) {
+        if (this.control?.simRemote) this.sendControl({ operation: 'remote', ...this.remoteInput });
+        else this.releaseWeb();
+      } else this.sendControl({ operation: 'input', ...this.webInput });
     }, 50);
     this.emit();
     return true;
@@ -574,6 +647,7 @@ export class TelemetryStore {
     this.controlTimer = undefined;
     if (this.webRequested) this.sendControl({ operation: 'release' });
     this.webRequested = false;
+    this.remoteInput = undefined;
     this.activationPendingUntil = 0;
     this.webInput = neutralInput();
   }
@@ -586,7 +660,13 @@ export class TelemetryStore {
     };
     this.sendControl({ operation: 'input', ...this.webInput });
   }
+  setRemote(keys: number, axes: WebInput['axes']) {
+    if (!this.webActive || !this.control?.simRemote) return;
+    this.remoteInput = { keys, axes };
+    this.sendControl({ operation: 'remote', ...this.remoteInput });
+  }
   neutralWeb() {
+    this.remoteInput = undefined;
     this.webInput = neutralInput();
     if (this.webRequested) this.sendControl({ operation: 'input', ...this.webInput });
   }

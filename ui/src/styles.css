@@ -3241,6 +3241,7 @@ body {
   white-space: nowrap;
 }
 .mission-status-list {
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
@@ -3250,7 +3251,7 @@ body {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 62px;
+  min-height: clamp(47px, 6.5vh, 62px);
   border-bottom: 1px solid #222425;
 }
 .mission-status-icon {
@@ -3279,11 +3280,15 @@ body {
   font-size: 10px;
 }
 .mission-status-row strong {
+  overflow-wrap: anywhere;
   color: #828785;
   font:
     9px 'IBM Plex Mono',
     monospace;
   font-weight: 400;
+}
+.mission-status-row strong.authority-conflict {
+  color: #e88879;
 }
 .mission-status-row > small {
   margin-left: auto;
@@ -4480,5 +4485,88 @@ select {
   }
   .mission-joints.web-control-panel {
     padding: 20px;
+  }
+}
+
+.mc-log-panel {
+  position: fixed;
+  z-index: 50;
+  top: 74px;
+  right: 16px;
+  width: min(740px, calc(100vw - 32px));
+  padding: 16px;
+  border: 1px solid #424a4a;
+  border-radius: 6px;
+  background: #101416;
+  box-shadow: 0 16px 50px #0009;
+}
+.mc-log-toolbar,
+.mc-log-toolbar label,
+.mc-log-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.mc-log-toolbar strong {
+  margin-right: auto;
+  font-size: 14px;
+}
+.mc-log-toolbar label {
+  cursor: pointer;
+  accent-color: var(--green);
+}
+.mc-log-toolbar button {
+  display: flex;
+  padding: 5px;
+}
+.mc-log-info {
+  margin: 10px 0;
+  color: #a5b2bc;
+  font-size: 11px;
+  flex-wrap: wrap;
+}
+.mc-log-info span {
+  color: var(--amber);
+}
+.mc-log-panel pre {
+  background: var(--bg);
+  margin: 0;
+  padding: 12px;
+  min-height: 80px;
+  max-height: 52dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.65 'IBM Plex Mono', monospace;
+  color: #c9dfd7;
+  user-select: text;
+}
+@media (max-width: 1100px) {
+  .mc-log-toggle span { display: none; }
+  .mission-header-actions { gap: 6px; }
+}
+.sim-remote .virtual-joy-shoulders {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 5px;
+  margin-bottom: 12px;
+}
+.sim-remote button {
+  padding: 6px;
+  min-width: 34px;
+  font-size: 12px;
+}
+.sim-remote kbd {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 3px;
+  border: 1px solid #64747e;
+  border-radius: 3px;
+  color: #bbced4;
+  font: 10px/15px monospace;
+}
+@media (max-width: 400px) {
+  .sim-remote .virtual-joy-shoulders {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

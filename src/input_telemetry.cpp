@@ -39,6 +39,11 @@ diagnostic_msgs::msg::DiagnosticArray input_diagnostics(
       add(std::string("button.") + button, sample.buttons.test(index++) ? "true" : "false");
     add("button.L1", sample.shoulders & shoulder_l1 ? "true" : "false");
     add("button.R1", sample.shoulders & shoulder_r1 ? "true" : "false");
+    if (source == InputSource::Remote) {
+      size_t bit = 0;
+      for (const auto* button : {"R2", "L2", "F1", "F3"})
+        add(std::string("button.") + button, sample.remote_aux.test(bit++) ? "true" : "false");
+    }
     if (sample.triggers) {
       add("trigger.LT", std::to_string((*sample.triggers)[0]));
       add("trigger.RT", std::to_string((*sample.triggers)[1]));

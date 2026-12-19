@@ -266,6 +266,10 @@ ActionPlan RuntimeController::tick(const InputFrame& input) {
   if (stopped_) return plan_;
   bool fault_needed = pending_fault_ || (plan_.outputs.lowcmd && authority_ready_ &&
       ((mode_.guards.strict_deadlines && !valid) || rollback_fault_));
+  if (mode_.real_checks && authority_ready_ && plan_.outputs.lowcmd && !backend_.authority_owned()) {
+    diagnostic_ = "Simulation authority lost: " + backend_.authority_diagnostic();
+    fault_needed = true;
+  }
   const bool foundation_producing = before.producing_model &&
       to_string(*before.producing_model) == "foundationloco";
   const bool foundation_preparing = before.state == State::Preparing &&

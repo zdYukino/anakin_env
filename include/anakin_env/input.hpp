@@ -28,6 +28,7 @@ struct InputSample {
   bool activate = false;  // An explicit neutral web activation may request ownership.
   std::optional<std::array<float, 2>> triggers;  // LT, RT in 0..1, independent of the four stick axes.
   std::shared_ptr<const GamepadDevice> device;
+  std::bitset<4> remote_aux;  // DDS bits 4..7, telemetry only. Excluded from action bindings.
 };
 
 struct InputSnapshot {

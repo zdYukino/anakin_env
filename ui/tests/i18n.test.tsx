@@ -43,6 +43,11 @@ it('switches all main views from Settings without reconnecting or clearing numer
   fireEvent.click(screen.getByRole('button', { name: '总览' }));
   expect(screen.getByRole('heading', { name: '机器人总览' })).toBeTruthy();
   expect(screen.getByText('关节角度')).toBeTruthy();
+  expect(screen.getByText('原厂运控服务')).toBeTruthy();
+  expect(screen.getByText('原厂运动状态')).toBeTruthy();
+  expect(screen.getByText('控制权归属')).toBeTruthy();
+  expect(screen.getByText('LowCmd 发布频率')).toBeTruthy();
+  expect(screen.queryByText('基座高度')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '工作台' }));
   fireEvent.click(screen.getByRole('button', { name: '工作台' }));
   expect(screen.getByText('/anakin/state')).toBeTruthy();

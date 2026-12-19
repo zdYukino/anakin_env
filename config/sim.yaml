@@ -1,7 +1,9 @@
 schema_version: 1
 mode: sim
 initial_state: disarmed
-transport: {interface: lo, sdk_domain: 31, ros_domain: 87, odometry_topic: rt/sportmodestate, base_frame: unitree_sim_base, odometry_frame: unitree_sim_world}
+transport: {interface: lo, sdk_domain: 41, ros_domain: 177, odometry_topic: rt/odommodestate, base_frame: unitree_base, odometry_frame: unitree_odom}
+# Native startup takes only transport from this profile. Remaining fields are
+# validated for legacy fixtures. Runtime guards, timing and FSM come from real.yaml.
 guards:
   allow_fallen: true
   fault_on_tick_rollback: false

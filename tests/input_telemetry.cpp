@@ -35,6 +35,22 @@ int main(int argc, char** argv) {
           yaml["controller_bindings"][8]["shoulders"].size() == 0,
           "Any shoulder and exact empty shoulder sets remain distinct");
     const auto now = InputTime{} + 10s;
+    const std::array<std::string, 4> names{"R2", "L2", "F1", "F3"};
+    for (size_t bit = 0; bit < names.size(); ++bit) {
+      InputHub probe(config, 250ms);
+      probe.submit(UnitreeRemoteAdapter::wireless(0, {}, now));
+      probe.poll(now);
+      probe.submit(UnitreeRemoteAdapter::wireless(0x10u << bit, {}, now + 1ms));
+      const auto frame = probe.poll(now + 1ms);
+      check(frame.actions.empty(), "Remote auxiliary keys must not trigger actions");
+      const auto diagnostics = input_diagnostics(frame.snapshot, config, now + 1ms);
+      for (size_t i = 0; i < names.size(); ++i)
+        check(field(diagnostics.status[1], "button." + names[i]) == (i == bit ? "true" : "false"),
+              "Independent Unitree auxiliary buttons");
+      probe.submit(UnitreeRemoteAdapter::wireless(0, {}, now + 2ms));
+      check(field(input_diagnostics(probe.snapshot(now + 2ms), config, now + 2ms).status[1],
+                  "button." + names[bit]) == "false", "Remote auxiliary release");
+    }
     InputHub hub(config, 250ms);
     InputSample gamepad;
     gamepad.source = InputSource::Gamepad;

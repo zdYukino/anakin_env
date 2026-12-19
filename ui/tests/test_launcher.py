@@ -97,7 +97,16 @@ class LauncherTest(unittest.TestCase):
         self.assertIn("Reusing current build", result.stdout)
         self.assertEqual((ROOT / "dist/index.html").stat().st_mtime_ns, before)
 
-    def test_gateway_serves_frontend_and_read_only_health(self):
+    def test_explicit_read_only_gateway(self):
+        with self.service("--domain", "195", "--read-only") as port:
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/api/health", timeout=3
+            ) as response:
+                health = json.load(response)
+            self.assertTrue(health["ready"], health)
+            self.assertTrue(health["read_only"])
+
+    def test_gateway_serves_frontend_and_control_health(self):
         with self.service("--domain", "195") as port:
             with urllib.request.urlopen(
                 f"http://127.0.0.1:{port}/api/health", timeout=3

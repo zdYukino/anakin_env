@@ -30,6 +30,9 @@ def test_rejects_unbounded_or_untyped_control(changes):
 
 def adapter_fixture(monkeypatch):
     adapter = Ros2Adapter.__new__(Ros2Adapter)
+    adapter.read_only = False
+    adapter.remote_path = None
+    adapter.remote_active = False
     adapter.call = lambda fn: fn()
     adapter.control_owner = None
     adapter.control_session = adapter.control_environment = ""
@@ -135,3 +138,100 @@ def test_websocket_releases_owner_on_disconnect_and_rejects_generic_writes():
             assert packet["code"] == "REQUEST_REJECTED"
         assert adapter.release_event.wait(timeout=1)
         assert adapter.released
+
+
+@pytest.mark.parametrize("factory,local", [("ai", False), ("", True), ("ai", True), ("", False)])
+def test_authority_is_not_web_lease(monkeypatch, factory, local):
+    adapter, packets = adapter_fixture(monkeypatch)
+    adapter.read_only = True
+    adapter.control_runtime.update(runtime_mode="real", factory_mode=factory,
+                                   factory_mode_valid="true", authority_owned=str(local).lower())
+    status = adapter.control_status(Client())
+    assert status["factory_mode_valid"] and status["factory_mode"] == factory
+    assert status["authority_owned"] == local and not status["owned"]
+    assert not packets
+
+
+@pytest.mark.parametrize("case", ["stale", "multiple", "unknown", "unexpected", "missing", "legacy"])
+def test_unreliable_factory_mode_hidden(monkeypatch, case):
+    adapter, _ = adapter_fixture(monkeypatch)
+    values = adapter.control_runtime
+    values.update(runtime_mode="real", factory_mode="ai", factory_mode_valid="true", authority_owned="false")
+    if case == "stale":
+        adapter.control_received -= 1
+    elif case == "multiple":
+        adapter.node.get_publishers_info_by_topic = lambda _: [NS(), NS()]
+    elif case == "unknown":
+        values["factory_mode_valid"] = "false"
+    elif case == "unexpected":
+        values["runtime_mode"] = "unknown"
+    elif case == "missing":
+        del values["factory_mode"]
+    else:
+        del values["authority_owned"]
+    status = adapter.control_status(Client())
+    assert not status["factory_mode_valid"] and not status["factory_mode"]
+
+
+@pytest.mark.parametrize("raw,expected", [("0", 0), ("1", 1), ("500", 500), ("", None), ("-1", None)])
+def test_factory_fsm_is_independent_of_authority(monkeypatch, raw, expected):
+    adapter, packets = adapter_fixture(monkeypatch)
+    adapter.control_runtime.update(runtime_mode="real", factory_mode="ai", factory_mode_valid="true",
+                                   factory_fsm_id=raw, authority_owned="false")
+    state = adapter.control_status(Client())
+    assert state["factory_fsm_id"] == expected and state["factory_mode"] == "ai"
+    adapter.control_received -= 1
+    assert adapter.control_status(Client())["factory_fsm_id"] is None
+    assert not packets
+
+
+@pytest.mark.parametrize("fields", [
+    {"axes": [1, 1, 1, -1.1]}, {"axes": [0, 0]}, {"axes": [False] * 4},
+    {"keys": -1}, {"keys": 65536}, {"keys": True}, {"keys": 0.0},
+    {"action": "align"}, {"operation": "input"},
+])
+def test_remote_frame_validation(fields):
+    with pytest.raises(ValueError):
+        control_request({"operation": "remote", "axes": [0] * 4, "keys": 0, **fields})
+
+
+def test_sim_remote_only_for_confirmed_owner_and_live_sim(monkeypatch, tmp_path):
+    import socket
+    import struct
+    adapter, packets = adapter_fixture(monkeypatch)
+    adapter.remote_path = str(tmp_path / "remote")
+    adapter.control_runtime.update(runtime_mode="sim", mode="sim", factory_mode="ai",
+                                   factory_mode_valid="true", factory_fsm_id="0", authority_owned="false")
+    owner, other = Client(), Client()
+    request = {"operation": "remote", "keys": 0x40f3, "axes": [-1, .5, 1, -.25]}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
+        listener.bind(adapter.remote_path)
+        listener.settimeout(.2)
+        adapter.read_only = True
+        state = adapter.control_status(owner)
+        assert not state["sim_remote"] and state["factory_fsm_id"] == 0 and state["factory_mode"] == "ai"
+        with pytest.raises(ValueError):
+            adapter.control(owner, request)
+        adapter.read_only = False
+        assert adapter.control(owner, {"operation": "activate"})["sim_remote"]
+        with pytest.raises(ValueError):
+            adapter.control(owner, request)
+        adapter.control_runtime["session"] = packets[-1]["session"]
+        with pytest.raises(ValueError):
+            adapter.control(other, request)
+        adapter.control_runtime.update(mode="real", runtime_mode="real")
+        with pytest.raises(ValueError):
+            adapter.control(owner, request)
+        adapter.control_runtime.update(mode="sim", runtime_mode="sim")
+        adapter.control(owner, request)
+        assert struct.unpack("<Hffff", listener.recv(64)) == (0x40f3, -1, .5, 1, -.25)
+        assert packets[-1]["operation"] == "input" and packets[-1]["axes"] == [0] * 4
+        assert not any(packets[-1]["buttons"]) and not packets[-1]["shoulders"]
+        assert "keys" not in packets[-1]
+        adapter.control(owner, control_request(frame()))
+        assert listener.recv(64) == b"off"
+        adapter.control(owner, request)
+        listener.recv(64)
+        adapter.release_control(owner)
+        assert listener.recv(64) == b"off"
+        assert packets[-1]["operation"] == "release"

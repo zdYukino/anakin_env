@@ -3,6 +3,9 @@ set -euo pipefail
 script=$(realpath -- "${BASH_SOURCE[0]}")
 repo=$(cd -- "$(dirname -- "$script")/.." && pwd)
 ws=${ANAKIN_WS:-"$repo/../anakin_cpp_ws"}
+if [[ ${1:-} == --sim-test && -z ${ANAKIN_WS:-} && ! -d "$ws" ]]; then
+ ws="$repo"
+fi
 ws=$(cd -- "$ws" && pwd)
 source "$repo/scripts/launch_common.sh"
 case ${1:-} in

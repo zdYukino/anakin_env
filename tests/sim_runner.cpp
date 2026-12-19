@@ -154,7 +154,7 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, signal_handler);
     fs::path ws;
     bool suspended = false, demo = false, rc_loss = false, trace_inference = false, reset_at_start = false;
-    int sdk_domain = 31, ros_domain = 87;
+    int sdk_domain = 42, ros_domain = 178;
     double duration = 20., alignment_seconds = 2.;
     for (int i = 1; i < argc; ++i) {
       const std::string argument = argv[i];
@@ -181,11 +181,11 @@ int main(int argc, char** argv) {
       else
         throw std::runtime_error(
             "Usage: --workspace PATH [--suspended] [--demo-switch|--rc-loss] [--duration 20] "
-            "[--sdk-domain 31] [--ros-domain 87] [--reset-at-start]");
+            "[--sdk-domain 42] [--ros-domain 178] [--reset-at-start]");
     }
     if (ws.empty() || !std::isfinite(duration) || !std::isfinite(alignment_seconds) ||
         duration <= 0 || duration > 3600 || alignment_seconds < .25 || alignment_seconds > 5. ||
-        sdk_domain < 1 || sdk_domain > 232 || ros_domain < 1 || ros_domain > 232 ||
+        sdk_domain < 1 || sdk_domain > 232 || ros_domain < 1 || ros_domain > 232 || ros_domain == 87 ||
         (demo && rc_loss))
       throw std::runtime_error("Invalid explicit simulation options");
     const auto base = ws.parent_path();
@@ -195,9 +195,10 @@ int main(int argc, char** argv) {
     const auto simulator = base / "unitree_mujoco/simulate/build/unitree_mujoco";
     const auto original_scene = base / "unitree_mujoco/unitree_robots/g1/scene_29dof.xml";
     const auto xvfb_installed = fs::path("/usr/bin/Xvfb");
+    const auto tools = fs::exists(base / "Anakin") ? base : base.parent_path();
     const auto xvfb = fs::exists(xvfb_installed)
                           ? xvfb_installed
-                          : base / "Anakin/build/unitree_mujoco-deps/xvfb/usr/bin/Xvfb";
+                          : tools / "Anakin/build/unitree_mujoco-deps/xvfb/usr/bin/Xvfb";
     for (const auto& path : {simulator, original_scene, xvfb,
                              prefix / "lib/anakin_env/anakin_sim_probe"})
       if (!fs::exists(path))
@@ -210,12 +211,22 @@ int main(int argc, char** argv) {
                            std::chrono::system_clock::now().time_since_epoch())
                            .count();
     run =
-        ws / "evidence" / ("native-sim-" + std::to_string(stamp) + "-" + std::to_string(getpid()));
+        (ws == base / "anakin_env" ? ws / "log" : ws / "evidence") / ("native-sim-" + std::to_string(stamp) + "-" + std::to_string(getpid()));
     fs::create_directories(run);
     const auto scene =
         suspended ? suspended_scene(original_scene.parent_path(), run) : original_scene;
     std::cout << "SIM_EVIDENCE " << run << " supported_base=" << std::boolalpha << suspended
               << std::endl;
+    struct PrivateSession {
+      char path[64] = "/tmp/anakin-test-XXXXXX";
+      PrivateSession() {
+        if (!mkdtemp(path)) throw std::runtime_error("Cannot create simulation session");
+      }
+      ~PrivateSession() {
+        ::unlink((fs::path(path) / "auth.sock").c_str());
+        ::rmdir(path);
+      }
+    } session;
     Children children;
     int pipe_fd[2];
     if (pipe(pipe_fd) < 0) throw std::runtime_error("Cannot create Xvfb announcement pipe");
@@ -244,6 +255,8 @@ int main(int argc, char** argv) {
                          : fs::canonical(ws / "install/anakin_sdk");
     std::map<std::string, std::string> env{
         {"DISPLAY", ":" + number},
+        {"ANAKIN_SIM_AUTH_SOCKET", (fs::path(session.path) / "auth.sock").string()},
+        {"ANAKIN_SIM_ODOMETRY_TOPIC", "rt/odommodestate"},
         {"ANAKIN_WS", ws.string()},
         {"ROS_LOCALHOST_ONLY", "1"},
         {"ROS_DOMAIN_ID", std::to_string(ros_domain)},
@@ -252,13 +265,14 @@ int main(int argc, char** argv) {
         {"AMENT_PREFIX_PATH", sdk.string() + ":" + prefix.string() + ":/opt/ros/humble"},
         {"LD_LIBRARY_PATH",
          (sdk / "lib").string() + ":" + (prefix / "lib").string() + ":/opt/ros/humble/lib"}};
+    unsetenv("ANAKIN_SIM_REMOTE_SOCKET");
     const auto sim =
         children.spawn("simulator",
                        {simulator.string(), "-r", "g1", "-i", std::to_string(sdk_domain), "-n",
                         "lo", "-t", "1", "-s", scene.string()},
                        run / "simulator.log", env);
     auto mc_env = env;
-    mc_env["ANAKIN_PREFIX"] = (ws / "install/anakin_mc").string();
+    mc_env["ANAKIN_PREFIX"] = ((ws == base / "anakin_env" ? base / "anakin_mc" : ws) / "install/anakin_mc").string();
     std::vector<std::string> mc_arguments{(base / "anakin_mc/em_run.sh").string()};
     if (trace_inference) {
       mc_arguments.push_back("-p");
@@ -291,7 +305,7 @@ int main(int argc, char** argv) {
              << sdk_domain << ",\n  \"ros_domain\": " << ros_domain
              << ",\n  \"duration\": " << duration << ",\n  \"demo_switch\": " << demo
              << ",\n  \"alignment_seconds\": " << alignment_seconds
-             << ",\n  \"gain_profile\": " << std::quoted(anakin::merged_gain_profile)
+             << ",\n  \"gain_profile\": " << std::quoted(anakin::deployment_gain_profile)
              << ",\n  \"execution_profile\": " << std::quoted(anakin::sdk_pd_execution_profile)
              << ",\n  \"remote_loss_zero_retain\": " << rc_loss << "\n}\n";
     write(run / "manifest.json", manifest.str());

@@ -42,6 +42,9 @@ const report = (gamepadOnline = true) => ({
       'axis.left_y': '0.75',
       'axis.right_x': '0.125',
       'axis.right_y': source === 'gamepad' ? '-0.5' : '0.1',
+      ...(source === 'remote' ? {
+        'button.L2': 'true', 'button.R2': 'false', 'button.F1': 'false', 'button.F3': 'true',
+      } : {}),
       'button.A': String(source === 'gamepad'),
       'button.L1': String(source === 'gamepad'),
       'button.R1': String(source === 'remote'),
@@ -91,6 +94,9 @@ it('shows independent Joy and remote readings and only the running YAML bindings
       .querySelector('.stick-position')
       ?.getAttribute('cy'),
   ).toBe('33');
+  for (const key of ['L2', 'F3']) expect(within(remote).getByLabelText(key + ': PRESSED')).toBeTruthy();
+  for (const key of ['R2', 'F1']) expect(within(remote).getByLabelText(key + ': RELEASED')).toBeTruthy();
+  expect(within(joy).queryByText('F3')).toBeNull();
   expect(within(remote).getByLabelText('A: RELEASED')).toBeTruthy();
   expect(within(remote).getByText('PRIMARY INPUT')).toBeTruthy();
   const guide = screen.getByRole('complementary', { name: 'State switching guide' });

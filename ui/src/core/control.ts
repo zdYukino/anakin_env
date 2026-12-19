@@ -1,6 +1,11 @@
 import { isRecord } from './types';
 
 export interface ControlState {
+  simRemote?: boolean;
+  runtimeMode?: 'real' | 'sim';
+  factoryMode?: string;
+  factoryFsmId?: number;
+  authorityOwned?: boolean;
   available: boolean;
   enabled: boolean;
   owned: boolean;
@@ -56,6 +61,20 @@ export function decodeControlState(packet: Record<string, unknown>): ControlStat
     actions[action] = allowed;
   }
   return {
+    simRemote: packet.sim_remote === true && packet.runtime_mode === 'sim' && packet.mode === 'sim',
+    runtimeMode:
+      packet.runtime_mode === 'real' || packet.runtime_mode === 'sim'
+        ? packet.runtime_mode
+        : undefined,
+    factoryMode:
+      packet.factory_mode_valid === true && typeof packet.factory_mode === 'string'
+        ? packet.factory_mode
+        : undefined,
+    factoryFsmId:
+      typeof packet.factory_fsm_id === 'number' && Number.isSafeInteger(packet.factory_fsm_id) &&
+      packet.factory_fsm_id >= 0 ? packet.factory_fsm_id : undefined,
+    authorityOwned:
+      typeof packet.authority_owned === 'boolean' ? packet.authority_owned : undefined,
     available: packet.available as boolean,
     enabled: packet.enabled as boolean,
     owned: packet.owned as boolean,

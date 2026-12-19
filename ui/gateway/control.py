@@ -5,6 +5,14 @@ import math
 
 
 def control_request(packet: dict) -> dict:
+    if packet.get("operation") == "remote":
+        axes, keys = packet.get("axes"), packet.get("keys")
+        if (set(packet) - {"v", "kind", "operation", "axes", "keys"}
+                or type(keys) is not int or not 0 <= keys <= 0xffff
+                or not isinstance(axes, list) or len(axes) != 4
+                or any(type(x) not in (int, float) or not -1 <= x <= 1 for x in axes)):
+            raise ValueError("Expected four normalized axes and a 16-bit remote mask")
+        return {"operation": "remote", "axes": axes, "keys": keys}
     allowed = {"v", "kind", "operation", "axes", "buttons", "shoulders", "action"}
     if set(packet) - allowed:
         raise ValueError("Unknown web control field")

@@ -201,3 +201,33 @@ it('does not fabricate full-rate offline channels from decimated message snapsho
   expect(store.channels).toHaveLength(0);
   expect(store.error).toContain('Reopen the recording');
 });
+
+it('derives LowCmd Hz from successful writes, handling resets, missing and stale samples', () => {
+  const store = new TelemetryStore();
+  store.source = 'ros2';
+  store.connection = 'CONNECTED';
+  const topic = '/anakin/state';
+  const frame = (t: number, count: number, session = 'robot', clock = 'source') =>
+    store.snapshot({ topic, t, clock, data: { sdk_publish_count: count, session_id: session } });
+  frame(10, 20);
+  expect(store.lowCmdHz).toBeUndefined();
+  frame(10.5, 270);
+  expect(store.lowCmdHz).toBe(500);
+  frame(10.75, 0);
+  expect(store.lowCmdHz).toBeUndefined();
+  frame(11.25, 0);
+  expect(store.lowCmdHz).toBe(0);
+  frame(11.5, 150, 'next');
+  expect(store.lowCmdHz).toBeUndefined();
+  frame(12, 200, 'next');
+  expect(store.lowCmdHz).toBe(100);
+  store.mode = 'HISTORY';
+  expect(store.lowCmdHz).toBeUndefined();
+  store.mode = 'LIVE';
+  store.snapshotArrival.set(topic, performance.now() - 3000);
+  expect(store.lowCmdHz).toBeUndefined();
+  frame(12.5, 230, 'next', 'receive');
+  expect(store.lowCmdHz).toBeUndefined();
+  store.snapshot({ topic, t: 13, clock: 'source', data: {} });
+  expect(store.lowCmdHz).toBeUndefined();
+});

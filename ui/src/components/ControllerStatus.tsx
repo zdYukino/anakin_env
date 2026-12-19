@@ -52,6 +52,9 @@ function ControllerCard({ source, precision }: { source: ControllerSource; preci
   const usable = Boolean(input?.online && (historical || status === 'LIVE'));
   const axes = usable ? input?.axes : undefined;
   const name = source === 'gamepad' ? 'Joy gamepad' : 'Unitree remote';
+  const buttons = source === 'remote'
+    ? ['L1', 'R1', 'L2', 'R2', 'F1', 'F3', 'A', 'B', 'X', 'Y', 'Up', 'Down', 'Left', 'Right', 'Start', 'Select']
+    : ['L1', 'R1', 'A', 'B', 'X', 'Y', 'Up', 'Down', 'Left', 'Right', 'Start', 'Select'];
   const Icon = source === 'gamepad' ? Gamepad2 : Radio;
   return (
     <section className={`controller-card ${usable ? 'input-active' : ''}`} aria-label={t(name)}>
@@ -126,7 +129,7 @@ function ControllerCard({ source, precision }: { source: ControllerSource; preci
         </div>
       )}
       <div className="controller-buttons" aria-label={t('Controller buttons')}>
-        {['L1', 'R1', 'A', 'B', 'X', 'Y', 'Up', 'Down', 'Left', 'Right', 'Start', 'Select'].map(
+        {buttons.map(
           (button) => {
             const label =
               source === 'gamepad'

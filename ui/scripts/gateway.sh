@@ -9,4 +9,4 @@ fi
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-87}"
 export ROS_LOCALHOST_ONLY="${TELEMETRY_ROS_LOCALHOST_ONLY:-1}"
 export RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
-exec .venv/bin/python -m uvicorn gateway.server:app --host "${TELEMETRY_HOST:-127.0.0.1}" --port "${TELEMETRY_PORT:-8765}" "$@"
+exec .venv/bin/python -m uvicorn gateway.server:app --no-proxy-headers --host "${TELEMETRY_HOST:-127.0.0.1}" --port "${TELEMETRY_PORT:-8765}" "$@"

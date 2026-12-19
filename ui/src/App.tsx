@@ -24,17 +24,16 @@ import {
   Unplug,
   X,
   AlertTriangle,
-  Box,
+  Radio,
   Cpu,
   Wifi,
   Gamepad2,
 } from 'lucide-react';
 import { telemetry } from './core/telemetry';
 import { startDemo } from './core/demo';
-import { findJoints, validGroup } from './core/robot';
+import { findJoints } from './core/robot';
 import { defaultLayout, loadLayout, PANEL_NAMES } from './core/layout';
 import { formatNumber } from './core/format';
-import { numberAt } from './core/types';
 import type { View } from './core/types';
 import { Panel } from './components/Panel';
 import { ControllerStatus, ControllerBindings } from './components/ControllerStatus';
@@ -47,6 +46,8 @@ import { MissionOverview } from './components/MissionOverview';
 import { EventIndicator } from './components/EventIndicator';
 import { switchEventText } from './core/events';
 import { VirtualJoy } from './components/WebControl';
+import { McLauncher } from './components/McLauncher';
+import { McLogs } from './components/McLogs';
 
 const navigation = [
   { name: 'Overview', icon: LayoutDashboard },
@@ -264,7 +265,6 @@ export default function App() {
   const notify = (text: string) => setToast(text);
   const data = (telemetry.at('/anakin/state') || telemetry.at())?.data,
     joints = findJoints(data);
-  const height = validGroup(data, 16) ? numberAt(data, 'odometry.pose.pose.position.z') : undefined;
   const statusClass =
     telemetry.source === 'demo' && telemetry.connection !== 'ERROR'
       ? 'demo'
@@ -465,6 +465,8 @@ export default function App() {
                 ? t('OFFLINE')
                 : t(telemetry.connection)}
           </span>
+          <McLauncher />
+          <McLogs />
           <button className="mission-connect" onClick={() => setConnectOpen(true)}>
             <Link2 size={13} />
             {telemetry.source === 'none' ? t('Connect source') : t('Data source')}
@@ -582,11 +584,11 @@ export default function App() {
                 icon={<Braces size={14} />}
               />
               <Metric
-                label={t('BASE HEIGHT')}
-                value={values(height)}
-                unit="m"
-                foot={t('ODOMETRY / POSITION Z')}
-                icon={<Box size={14} />}
+                label={t('LOWCMD RATE')}
+                value={values(telemetry.lowCmdHz, 1)}
+                unit="Hz"
+                foot={t('ANAKIN SDK WRITES')}
+                icon={<Radio size={14} />}
               />
               <Metric
                 label={t('STREAM INTEGRITY')}

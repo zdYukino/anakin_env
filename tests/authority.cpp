@@ -7,6 +7,10 @@
 #include <future>
 #include <iostream>
 #include <limits>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 using namespace anakin;
 using namespace anakin::env;
@@ -135,23 +139,109 @@ struct Setup {
   }
 };
 
+// Bound a real local datagram endpoint to exercise the exact simulator wire
+// contract and reject malformed or missing replies, without a running robot.
+struct SimulatorRpc {
+  int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  std::string path;
+  SimulatorRpc() {
+    char directory[] = "/tmp/anakin-auth-XXXXXX";
+    check(fd >= 0 && mkdtemp(directory), "Temporary simulator socket directory");
+    path = std::string(directory) + "/auth";
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    check(::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0, "Bind simulator socket");
+  }
+  ~SimulatorRpc() {
+    ::close(fd);
+    ::unlink(path.c_str());
+    ::rmdir(fs::path(path).parent_path().c_str());
+  }
+  void expect(const std::string& request, const std::string& reply) const {
+    pollfd event{fd, POLLIN, 0};
+    check(::poll(&event, 1, 1000) == 1, "Missing simulator request: " + request);
+    char bytes[32];
+    sockaddr_un peer{};
+    socklen_t size = sizeof(peer);
+    const auto n = ::recvfrom(fd, bytes, sizeof(bytes), 0, reinterpret_cast<sockaddr*>(&peer), &size);
+    check(n > 0 && std::string(bytes, n) == request, "Unexpected simulator RPC order");
+    if (!reply.empty())
+      check(::sendto(fd, reply.data(), reply.size(), 0, reinterpret_cast<sockaddr*>(&peer), size) ==
+            static_cast<ssize_t>(reply.size()), "Reply to simulator RPC");
+  }
+};
+void simulated_authority_contracts() {
+  for (const auto& bad : {"error", "empty extra", "ai 0x", ""}) {
+    SimulatorRpc service;
+    RealBackend backend(make_simulated_motion_switcher(service.path), [](const LowCommand&) { return false; });
+    backend.begin_acquire(1, 1s);
+    service.expect("CHECK", bad);
+    until([&] { return backend.poll_acquire(1) == AuthorityProgress::Failed; }, "invalid or missing reply");
+    check(!backend.authority_owned(), "Invalid snapshot must not grant simulator authority");
+  }
+  for (const auto& restored : {"ai 1", "ai 500", "error"}) {
+    SimulatorRpc service;
+    int writes = 0;
+    RealBackend backend(make_simulated_motion_switcher(service.path), [&](const LowCommand&) { ++writes; return true; },
+                        AuthorityOptions{250ms, 1ms, true});
+    backend.begin_acquire(1, 1s);
+    service.expect("CHECK", "ai 0");
+    service.expect("RELEASE", "error");
+    until([&] { return backend.poll_acquire(1) == AuthorityProgress::Failed; }, "rejected release");
+    backend.begin_acquire(2, 1s);
+    service.expect("CHECK", "ai 0");
+    service.expect("RELEASE", "ok");
+    check(!backend.authority_owned(), "Release acknowledgement alone cannot grant authority");
+    service.expect("CHECK", "empty");
+    until([&] { return backend.authority_owned(); }, "simulated control acquired");
+    check(backend.authority_record().release_succeeded && backend.write(encode_policy_pd(stand_pose(), 5)),
+          "Simulator accepts owned writes after verified release");
+    backend.enable_mode_observation({});
+    service.expect("CHECK", restored);
+    until([&] { return !backend.authority_owned(); }, "conflicting mode or unavailable socket revokes control");
+    const auto state = backend.factory_status();
+    if (std::string(restored) == "error") check(!state, "Failed query leaves mode unknown");
+    else check(state && state->mode == "ai" && state->fsm_id == std::stoi(restored + 3), "Simulator FSM snapshot");
+    check(!backend.write(encode_policy_pd(stand_pose(), 5)) && writes == 1, "No writes after revocation");
+  }
+}
 void authority_contracts() {
+  simulated_authority_contracts();
+  {
+    Setup f;
+    check(!f.backend->factory_status(), "Observation starts unknown");
+    f.backend->enable_mode_observation([](float) { return std::optional<int>{0}; });
+    until([&] { const auto s = f.backend->factory_status(); return s && s->mode == "factory_motion" && s->fsm_id == 0; }, "factory motion read");
+    f.clock.advance(2100ms);
+    check(!f.backend->factory_status(), "Old observation expires");
+    {
+      std::lock_guard<std::mutex> lock(f.script->mutex);
+      f.script->mode.clear();
+    }
+    until([&] { const auto s = f.backend->factory_status(); return s && s->mode.empty() && !s->fsm_id; }, "successful empty mode");
+    check(!f.backend->authority_owned(), "Empty diagnostic result never grants authority");
+    {
+      std::lock_guard<std::mutex> lock(f.script->mutex);
+      f.script->check_code = 42;
+    }
+    until([&] { return !f.backend->factory_status(); }, "failed query invalidates last mode");
+    f.backend->shutdown();
+    check(!f.script->releases && !f.script->selects && f.script->commands.empty(),
+          "Periodic observation must not switch modes or write commands");
+  }
   {
     std::vector<LowCommand> writes;
-    RealBackend simulated(make_simulated_motion_switcher(), [&](const LowCommand& command) {
+    RealBackend simulated(make_simulated_motion_switcher(""), [&](const LowCommand& command) {
       writes.push_back(command);
       return true;
     });
     check(!simulated.authority_owned() && writes.empty(), "Simulated authority starts unowned");
     simulated.begin_acquire(1, 3000ms);
     until([&] { return simulated.poll_acquire(1) != AuthorityProgress::Pending; }, "simulated authority result");
-    check(simulated.poll_acquire(1) == AuthorityProgress::Owned && simulated.authority_owned() &&
-          simulated.authority_record().observed_empty,
-          "Loopback substitute follows the real asynchronous authority workflow");
-    check(simulated.write(encode_policy_pd(stand_pose(), 5)), "Simulated owned backend writes to its supplied sink");
-    simulated.release_authority();
-    check(!simulated.authority_owned() && writes.size() == 2 && writes.back().motor_cmd()[0].kp() == 0,
-          "Simulated authority releases through the real backend zero-gain path");
+    check(simulated.poll_acquire(1) == AuthorityProgress::Failed && !simulated.authority_owned() &&
+          !simulated.write(encode_policy_pd(stand_pose(), 5)) && writes.empty(),
+          "Missing simulator endpoint must not be an implicit grant");
   }
   {
     Setup f;
@@ -387,6 +477,11 @@ void lifecycle(const fs::path& configs) {
     check(f.core.snapshot().state == State::Align && f.setup.backend->authority_owned() &&
           f.setup.script->commands.back().motor_cmd()[0].kp() > 0,
           "Loopback real-checks retains authority and alignment on source loss");
+    const auto writes = f.setup.script->commands.size();
+    f.setup.backend->cancel_acquire(f.setup.backend->authority_record().generation);
+    f.step();
+    check(f.core.snapshot().state == State::Fault && f.setup.script->commands.size() == writes,
+          "Lost local permission faults on the next tick without releasing into a competing controller");
   }
   {
     ControlSetup f(config);
@@ -486,9 +581,10 @@ void lifecycle(const fs::path& configs) {
 void transport(const fs::path& configs) {
   const auto sim = load_mode_config(configs / "sim.yaml", RuntimeMode::Sim);
   const auto real = load_mode_config(configs / "real.yaml", RuntimeMode::Real);
-  check(sim.transport.odometry_topic == "rt/sportmodestate" && real.transport.odometry_topic == "rt/odommodestate" &&
+  check(sim.transport.odometry_topic == real.transport.odometry_topic &&
+        sim.transport.base_frame == real.transport.base_frame && sim.transport.odometry_frame == real.transport.odometry_frame && real.transport.odometry_topic == "rt/odommodestate" &&
         real.transport.base_frame == "unitree_base" && real.transport.odometry_frame == "unitree_odom",
-        "Selected config distinguishes G1 odometry and real coordinate frames from simulator metadata");
+        "Sim and G1 share odometry topic and coordinate frames");
   validate_transport_endpoint(RuntimeMode::Real, "robot_nic", 0);
   rejected([&] { validate_transport_endpoint(RuntimeMode::Real, "lo", 0); }, "Real loopback accepted");
   rejected([&] { validate_transport_endpoint(RuntimeMode::Real, "", 0); }, "Implicit real NIC accepted");

@@ -1,21 +1,64 @@
 #include <anakin_env/authority.hpp>
 #include <algorithm>
+#include <charconv>
+#include <cstring>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 namespace anakin::env {
 namespace {
 class SimulatedMotionSwitcher final : public MotionSwitcherApi {
  public:
+  explicit SimulatedMotionSwitcher(std::string endpoint) : endpoint_(std::move(endpoint)) {}
   void initialize(float) override {}
-  int32_t check_mode(std::string& form, std::string& name, float) override {
+  int32_t check_mode(std::string& form, std::string& name, float seconds) override {
     form.clear();
     name.clear();
-    return 0;  // The simulator has no factory motion service to relinquish.
+    fsm_.reset();
+    const auto reply = request("CHECK", seconds);
+    if (reply == "empty") return 0;
+    if (reply.compare(0, 3, "ai ") != 0) return -1;
+    int id = 0;
+    const auto end = reply.data() + reply.size();
+    const auto result = std::from_chars(reply.data() + 3, end, id);
+    if (result.ec != std::errc{} || result.ptr != end || id < 0) return -1;
+    name = "ai";
+    fsm_ = id;
+    return 0;
   }
-  int32_t release_mode(float) override { return 0; }
+  std::optional<int> observed_fsm() const override { return fsm_; }
+  int32_t release_mode(float seconds) override { return request("RELEASE", seconds) == "ok" ? 0 : -1; }
+ private:
+  // Each RPC gets a fresh Linux abstract return address. A delayed response
+  // cannot authorize a subsequent generation. Never block the control thread.
+  std::string request(const char* command, float seconds) const {
+    sockaddr_un address{};
+    if (endpoint_.empty() || endpoint_.size() >= sizeof(address.sun_path)) return {};
+    struct Socket {
+      int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+      ~Socket() { if (fd >= 0) ::close(fd); }
+    } socket;
+    address.sun_family = AF_UNIX;
+    if (socket.fd < 0 || ::bind(socket.fd, reinterpret_cast<sockaddr*>(&address), sizeof(sa_family_t)) < 0)
+      return {};
+    std::memcpy(address.sun_path, endpoint_.c_str(), endpoint_.size() + 1);
+    if (::connect(socket.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0 ||
+        ::send(socket.fd, command, std::strlen(command), MSG_NOSIGNAL) < 0) return {};
+    pollfd poller{socket.fd, POLLIN, 0};
+    if (::poll(&poller, 1, static_cast<int>(seconds * 1000)) != 1) return {};
+    char buffer[64];
+    const auto size = ::recv(socket.fd, buffer, sizeof(buffer), MSG_TRUNC);
+    if (size <= 0 || size > static_cast<ssize_t>(sizeof(buffer))) return {};
+    return std::string(buffer, size);
+  }
+  const std::string endpoint_;
+  std::optional<int> fsm_;
 };
 }  // namespace
-std::unique_ptr<MotionSwitcherApi> make_simulated_motion_switcher() {
-  return std::make_unique<SimulatedMotionSwitcher>();
+std::unique_ptr<MotionSwitcherApi> make_simulated_motion_switcher(std::string endpoint) {
+  return std::make_unique<SimulatedMotionSwitcher>(std::move(endpoint));
 }
 struct AsyncAuthority::Job {
   AuthorityRecord record;
@@ -57,6 +100,7 @@ void AsyncAuthority::begin(uint64_t generation, std::chrono::milliseconds timeou
   job->record.detail = "Explicit acquisition queued";
   job->deadline = now_() + timeout; // Queue time counts; a blocked old RPC cannot renew this.
   records_[generation] = job;
+  factory_status_.reset();
   queued_ = job;
   latest_ = generation;
   while (records_.size() > 32) records_.erase(records_.begin());
@@ -197,16 +241,72 @@ void AsyncAuthority::acquire(const std::shared_ptr<Job>& job) {
   } catch (const std::exception& error) { failed(job, std::string("Authority exception: ") + error.what()); }
   catch (...) { failed(job, "Unknown authority exception; local permission was not granted"); }
 }
+void AsyncAuthority::enable_mode_observation(FsmQuery query) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (observing_) throw std::logic_error("Mode observation already enabled");
+  query_ = std::move(query);
+  observing_ = true;
+  condition_.notify_all();
+}
+std::optional<FactoryStatus> AsyncAuthority::factory_status() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_ || now_() - observed_at_ > std::chrono::seconds(2)) return std::nullopt;
+  return factory_status_;
+}
+void AsyncAuthority::observe_mode() {
+  // Serialize with acquisition on the same worker/client. Never hold the control
+  // mutex during an RPC or infer permission from a diagnostic query.
+  std::optional<FactoryStatus> observation;
+  const auto started = now_();
+  const float seconds = std::chrono::duration<float>(options_.rpc_timeout).count();
+  try {
+    api_->initialize(seconds);
+    std::string form, name;
+    if (api_->check_mode(form, name, seconds) == 0 && now_() - started <= options_.rpc_timeout)
+      observation = FactoryStatus{std::move(name), api_->observed_fsm()};
+    // A missing locomotion reply must never erase a successful service query.
+    if (observation && !observation->mode.empty() && query_) {
+      const auto remaining = options_.rpc_timeout - (now_() - started);
+      if (remaining > std::chrono::milliseconds(1)) {
+        const auto id = query_(std::chrono::duration<float>(remaining).count());
+        if (now_() - started <= options_.rpc_timeout) observation->fsm_id = id;
+      }
+    }
+  } catch (const std::exception&) {
+    // Query failures leave the corresponding field unknown. Retry at the next interval.
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_ || queued_) return;
+  // The simulator owns this session's service. A competing service or a
+  // broken channel invalidates local permission. SDK diagnostics stay read-only.
+  if (options_.monitor_simulator && owner_ && (!observation || !observation->mode.empty())) {
+    auto& record = records_.at(owner_)->record;
+    record.state = AuthorityState::Failed;
+    record.detail = observation ? "Factory mode active during simulation control" : "Simulator authority unavailable";
+    owner_ = 0;
+  }
+  observed_at_ = now_();
+  factory_status_ = std::move(observation);
+}
 void AsyncAuthority::run() {
+  auto next_check = Clock::now();
   for (;;) {
     std::shared_ptr<Job> job;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      condition_.wait(lock, [&] { return stopping_ || queued_; });
+      condition_.wait(lock, [&] { return stopping_ || queued_ || observing_; });
+      if (observing_)
+        condition_.wait_until(lock, next_check, [&] { return stopping_ || queued_; });
       if (stopping_) return;
       job = std::move(queued_);
     }
-    acquire(job);
+    if (job) {
+      acquire(job);
+      next_check = Clock::now();
+    } else {
+      observe_mode();
+      next_check = Clock::now() + std::chrono::milliseconds(options_.monitor_simulator ? 100 : 1000);
+    }
   }
 }
 void AsyncAuthority::shutdown() {

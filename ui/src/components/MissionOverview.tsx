@@ -9,6 +9,10 @@ import { RobotViewer } from './RobotViewer';
 import { WebControlPanel } from './WebControl';
 
 type JointFilter = 'ALL' | 'LOWER' | 'UPPER';
+// G1 LocoClient FSM IDs describe controller state, not measured velocity.
+const factoryStates: Record<number, string> = {
+  0: 'Zero torque', 1: 'Damping', 2: 'Squat', 3: 'Sit', 4: 'Stand up', 500: 'Locomotion (Start)',
+};
 const modeNames = ['DISARMED', 'ALIGNING', 'HOLD', 'ACTIVE', 'DAMPING', 'FAULT', 'PREPARING'];
 
 function jointLabel(name: string) {
@@ -76,7 +80,7 @@ export function MissionOverview({
     const lower = /hip|knee|ankle/.test(name);
     return filter === 'ALL' || (filter === 'LOWER' ? lower : !lower);
   });
-  const height = validGroup(data, 16) ? numberAt(data, 'odometry.pose.pose.position.z') : undefined;
+  const authority = telemetry.authority;
   const gyroAxes = ['x', 'y', 'z'].map((axis) => numberAt(data, `imu.angular_velocity.${axis}`));
   const gyro =
     validGroup(data, 2) && gyroAxes.every((value) => value !== undefined)
@@ -123,6 +127,24 @@ export function MissionOverview({
       label: 'Data connection',
       detail: sourceState,
       active: connected || telemetry.source === 'file',
+    },
+    {
+      label: 'Factory motion mode',
+      detail: authority.factory,
+      active: authority.factory !== 'UNKNOWN',
+    },
+    {
+      label: 'Factory motion state',
+      detail: authority.fsmId === undefined
+        ? 'UNAVAILABLE'
+        : factoryStates[authority.fsmId] ?? 'UNKNOWN',
+      id: authority.fsmId,
+      active: authority.fsmId !== undefined && authority.fsmId in factoryStates,
+    },
+    {
+      label: 'Control owner',
+      detail: authority.owner,
+      active: authority.owner === 'UNITREE' || authority.owner === 'ANAKIN (LOCAL)',
     },
     {
       label: 'Execution mode',
@@ -176,6 +198,9 @@ export function MissionOverview({
           <span
             className={`stage-live-dot ${connected && robotSnapshot && !stale && telemetry.mode === 'LIVE' ? 'active' : ''}`}
           />
+          {telemetry.source === 'ros2' && telemetry.control?.runtimeMode === 'sim' && (
+            <>{t('SIMULATION')} <i /></>
+          )}
           {t(frameState)}{' '}
           {telemetry.mode !== 'LIVE' && (
             <>
@@ -205,7 +230,13 @@ export function MissionOverview({
         </div>
         {gaugesVisible && (
           <div className="mission-gauges">
-            <Gauge label={t('BASE HEIGHT')} value={value(height, 2)} unit="m" index="01" />
+            <Gauge
+              label={t('LOWCMD RATE')}
+              title={t('Successful Anakin LowCmd writes per second')}
+              value={value(telemetry.lowCmdHz, 1)}
+              unit="Hz"
+              index="01"
+            />
             <Gauge label={t('ANGULAR SPEED')} value={value(gyro, 2)} unit="rad/s" index="02" />
             <Gauge
               label={t('JOINT FEEDBACK')}
@@ -237,7 +268,9 @@ export function MissionOverview({
               </span>
               <div>
                 <span>{t(row.label)}</span>
-                <strong>{t(row.detail)}</strong>
+                <strong className={row.detail === 'AUTHORITY CONFLICT' ? 'authority-conflict' : undefined}>
+                  {t(row.detail)}{row.id !== undefined && ` · FSM ${row.id}`}
+                </strong>
               </div>
               <small>{String(index + 1).padStart(2, '0')}</small>
             </div>
@@ -322,15 +355,17 @@ function Gauge({
   unit,
   index,
   progress,
+  title,
 }: {
   label: string;
   value: string;
   unit: string;
   index: string;
   progress?: number;
+  title?: string;
 }) {
   return (
-    <div className="mission-gauge">
+    <div className="mission-gauge" title={title}>
       <span className="gauge-index">{index} / G1</span>
       <div className="gauge-dial">
         <svg viewBox="0 0 100 100" aria-hidden="true">

@@ -15,7 +15,12 @@ export function WebControlPanel({ onJoy, joyOpen }: { onJoy: () => void; joyOpen
       key={action}
       className={`web-action ${telemetry.webActive && control?.actions[action] ? 'available' : ''} ${action === 'emergency_stop' ? 'emergency' : ''}`}
       disabled={!telemetry.webActive || !control?.actions[action]}
-      onClick={() => telemetry.command(action)}
+      onClick={() => {
+        // A direct action switches the gateway away from LowState input.
+        // Unmount the pad so its heartbeat cannot replay a held chord or axis.
+        if (joyOpen && control?.simRemote) onJoy();
+        telemetry.command(action);
+      }}
       title={t(control?.actions[action] ? 'Send command' : 'Unavailable in the current state')}
     >
       <span>{t(action)}</span>
@@ -60,7 +65,7 @@ export function WebControlPanel({ onJoy, joyOpen }: { onJoy: () => void; joyOpen
       <div className="web-control-motion-state">
         <span>{t(control?.moving ? 'Motion enabled' : 'Motion disabled')}</span>
         <b>
-          {control ? control.height.toFixed(2) : '—'} <small>m</small>
+          {t('Target height')} {control ? control.height.toFixed(2) : '—'} <small>m</small>
         </b>
       </div>
       {actions.includes('emergency_stop') && button('emergency_stop')}
@@ -87,9 +92,10 @@ export function WebControlPanel({ onJoy, joyOpen }: { onJoy: () => void; joyOpen
 
 export function VirtualJoy({ onClose }: { onClose: () => void }) {
   const { t } = useI18n();
+  const simulated = telemetry.control?.simRemote;
   const [position, setPosition] = useState(() => ({
     x: Math.max(8, window.innerWidth - 440),
-    y: Math.max(72, window.innerHeight - 430),
+    y: Math.max(72, window.innerHeight - (simulated ? 480 : 430)),
   }));
   const [shoulders, setShoulders] = useState(0);
   const [held, setHeld] = useState<boolean[]>(Array<boolean>(10).fill(false));
@@ -101,6 +107,7 @@ export function VirtualJoy({ onClose }: { onClose: () => void }) {
   });
   useEffect(() => {
     const resize = () => setPosition((p) => clamp(p.x, p.y));
+    resize();
     window.addEventListener('resize', resize);
     return () => {
       window.removeEventListener('resize', resize);
@@ -171,60 +178,201 @@ export function VirtualJoy({ onClose }: { onClose: () => void }) {
       </header>
       <div className="virtual-joy-source">
         <i />
-        {t('web')} → {t(telemetry.control?.activeSource || 'none')}
+        {simulated ? 'LowState · ' + t('Unitree remote') : t('web')} →{' '}
+        {t(telemetry.control?.activeSource || 'none')}
         <span>{t('Unitree > Joy > Web')}</span>
       </div>
-      <div className="virtual-joy-shoulders">
-        {[
-          ['LB / L1', 1],
-          ['RB / R1', 2],
-        ].map(([label, mask]) => (
-          <button
-            key={label}
-            aria-pressed={Boolean(shoulders & Number(mask))}
-            onClick={() => {
-              const next = shoulders ^ Number(mask);
-              setShoulders(next);
-              telemetry.setWebInput({ ...telemetry.webInput, shoulders: next });
-            }}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="virtual-joy-sticks">
-        <Stick label={t('Left stick')} onMove={(x, y) => axis(0, x, y)} />
-        <Stick label={t('Right stick')} onMove={(x, y) => axis(2, x, y)} />
-      </div>
-      <div className="virtual-joy-buttons">
-        <div className="virtual-dpad">
-          {pad('↑', 4)}
-          {pad('←', 6)}
-          {pad('↓', 5)}
-          {pad('→', 7)}
-        </div>
-        <div className="virtual-face">
-          {pad('X', 2)}
-          {pad('Y', 3)}
-          {pad('A', 0)}
-          {pad('B', 1)}
-        </div>
-      </div>
-      <div className="virtual-joy-system">
-        {pad('Select', 9)}
-        {pad('Start', 8)}
-      </div>
+      {simulated ? (
+        <SimRemote />
+      ) : (
+        <>
+          <div className="virtual-joy-shoulders">
+            {[
+              ['LB / L1', 1],
+              ['RB / R1', 2],
+            ].map(([label, mask]) => (
+              <button
+                key={label}
+                aria-pressed={Boolean(shoulders & Number(mask))}
+                onClick={() => {
+                  const next = shoulders ^ Number(mask);
+                  setShoulders(next);
+                  telemetry.setWebInput({ ...telemetry.webInput, shoulders: next });
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="virtual-joy-sticks">
+            <Stick label={t('Left stick')} onMove={(x, y) => axis(0, x, y)} />
+            <Stick label={t('Right stick')} onMove={(x, y) => axis(2, x, y)} />
+          </div>
+          <div className="virtual-joy-buttons">
+            <div className="virtual-dpad">
+              {pad('↑', 4)}
+              {pad('←', 6)}
+              {pad('↓', 5)}
+              {pad('→', 7)}
+            </div>
+            <div className="virtual-face">
+              {pad('X', 2)}
+              {pad('Y', 3)}
+              {pad('A', 0)}
+              {pad('B', 1)}
+            </div>
+          </div>
+          <div className="virtual-joy-system">
+            {pad('Select', 9)}
+            {pad('Start', 8)}
+          </div>
+        </>
+      )}
       <p>{t('Toggle shoulders for combinations. Release sticks to center.')}</p>
     </aside>
   );
 }
 
+// Index equals the bit in Unitree's 16-bit wireless remote key field.
+const remoteKeys = [
+  ['R1', 'KeyE'],
+  ['L1', 'KeyQ'],
+  ['Start', 'KeyT'],
+  ['Select', 'KeyG'],
+  ['R2', 'Digit2'],
+  ['L2', 'Digit1'],
+  ['F1', 'Digit3'],
+  ['F3', 'Digit4'],
+  ['A', 'KeyZ'],
+  ['B', 'KeyC'],
+  ['X', 'KeyX'],
+  ['Y', 'KeyV'],
+  ['↑', 'ArrowUp'],
+  ['→', 'ArrowRight'],
+  ['↓', 'ArrowDown'],
+  ['←', 'ArrowLeft'],
+] as const;
+const stickKeys = [
+  ['KeyD', 'KeyA'],
+  ['KeyW', 'KeyS'],
+  ['KeyL', 'KeyJ'],
+  ['KeyI', 'KeyK'],
+];
+
+function SimRemote() {
+  const { t } = useI18n();
+  const keyboard = useRef(new Set<string>());
+  const pointerKeys = useRef(0);
+  const sticks = useRef<[number, number, number, number]>([0, 0, 0, 0]);
+  const [mask, setMask] = useState(0);
+
+  const publish = () => {
+    const held = keyboard.current;
+    let keys = pointerKeys.current;
+    remoteKeys.forEach(([, code], bit) => {
+      if (held.has(code)) keys |= 1 << bit;
+    });
+    const axes = [...sticks.current] as typeof sticks.current;
+    stickKeys.forEach(([pos, neg], index) => {
+      if (held.has(pos) || held.has(neg))
+        axes[index] = Number(held.has(pos)) - Number(held.has(neg));
+    });
+    setMask(keys);
+    telemetry.setRemote(keys, axes);
+  };
+  useEffect(() => {
+    publish(); // Seed a neutral frame so held-on-connect protection stays intact.
+    const handle = (event: KeyboardEvent) => {
+      const down = event.type === 'keydown';
+      if (
+        down &&
+        (event.metaKey ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.isComposing ||
+          (event.target instanceof HTMLElement &&
+            (event.target.isContentEditable || event.target.closest('input,textarea,select'))))
+      )
+        return;
+      if (
+        !remoteKeys.some(([, code]) => code === event.code) &&
+        !stickKeys.some((codes) => codes.includes(event.code))
+      )
+        return;
+      if (!down && !keyboard.current.has(event.code)) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (down) keyboard.current.add(event.code);
+      else keyboard.current.delete(event.code);
+      publish();
+    };
+    window.addEventListener('keydown', handle);
+    window.addEventListener('keyup', handle);
+    return () => {
+      window.removeEventListener('keydown', handle);
+      window.removeEventListener('keyup', handle);
+    };
+  }, []);
+
+  const move = (offset: 0 | 2, x: number, y: number) => {
+    sticks.current[offset] = x;
+    sticks.current[offset + 1] = -y;
+    publish();
+  };
+  const key = (bit: number) => {
+    const [label, code] = remoteKeys[bit];
+    const active = Boolean(mask & (1 << bit));
+    const press = (down: boolean) => {
+      if (down) pointerKeys.current |= 1 << bit;
+      else pointerKeys.current &= ~(1 << bit);
+      publish();
+    };
+    const hint = code.replace(/^(Key|Digit)/, '');
+    if (bit <= 1)
+      return (
+        <button
+          key={bit}
+          aria-label={label}
+          aria-pressed={active}
+          onClick={() => press(!(pointerKeys.current & (1 << bit)))}
+        >
+          {label} <kbd>{hint}</kbd>
+        </button>
+      );
+    return (
+      <PadButton
+        key={bit}
+        label={label}
+        hint={bit < 12 ? hint : undefined}
+        active={active}
+        onPress={press}
+      />
+    );
+  };
+  return (
+    <div className="sim-remote">
+      <div className="virtual-joy-shoulders">{[1, 5, 6, 7, 4, 0].map(key)}</div>
+      <div className="virtual-joy-sticks">
+        <Stick label={t('Left stick') + ' · WASD'} onMove={(x, y) => move(0, x, y)} />
+        <Stick label={t('Right stick') + ' · IJKL'} onMove={(x, y) => move(2, x, y)} />
+      </div>
+      <div className="virtual-joy-buttons">
+        <div className="virtual-dpad">{[12, 15, 14, 13].map(key)}</div>
+        <div className="virtual-face">{[10, 11, 8, 9].map(key)}</div>
+      </div>
+      <div className="virtual-joy-system">{[3, 2].map(key)}</div>
+    </div>
+  );
+}
+
 function PadButton({
   label,
+  hint,
   active,
   onPress,
 }: {
   label: string;
+  hint?: string;
   active: boolean;
   onPress: (down: boolean) => void;
 }) {
@@ -265,6 +413,7 @@ function PadButton({
       onBlur={() => onPress(false)}
     >
       {label}
+      {hint && <kbd>{hint}</kbd>}
     </button>
   );
 }

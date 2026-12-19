@@ -35,7 +35,7 @@ using Status = anakin_sdk::msg::InferenceStatus;
 class Probe final : public rclcpp::Node {
  public:
   Probe() : rclcpp::Node("anakin_sim_probe") {
-    domain_ = declare_parameter<int>("sdk_domain", 31);
+    domain_ = declare_parameter<int>("sdk_domain", 42);
     alignment_seconds_ = declare_parameter<double>("alignment_seconds", 2.);
     duration_ = declare_parameter<double>("duration", 20.);
     reset_at_start_ = declare_parameter<bool>("reset_at_start", false);
@@ -196,7 +196,7 @@ class Probe final : public rclcpp::Node {
       if (!loss_sent) {
         Wireless remote;
         remote.keys() = now < pulse_until ? pulse_keys : 0;
-        if (rc_loss_) remote.ly() = .2f;
+        if (movement_requested) remote.ly() = .2f;
         if (!remote_->Write(remote, 0)) {
           failure = "RC simulation publication rejected";
           break;
@@ -285,7 +285,7 @@ class Probe final : public rclcpp::Node {
     key(display_, code, False, 0);
     XSync(display_, False);
   }
-  int domain_ = 31, simulator_pid_ = 0;
+  int domain_ = 42, simulator_pid_ = 0;
   double alignment_seconds_ = 2., duration_ = 20.;
   bool suspended_ = false, demo_ = false, rc_loss_ = false, zero_before_authorization_ = false,
        reset_confirmed_ = false, mimic_requested_ = false, reset_at_start_ = false,

@@ -263,6 +263,14 @@ int main(int argc, char** argv) {
       threw = true;
     }
     check(threw, "Late target does not authorize execution");
+    // Captured G1 left stick at -1, followed by a corrupted payload.
+    std::array<uint8_t, 40> g1{0x55, 0x51, 0, 0, 0, 0, 0x80, 0xbf};
+    g1[38] = 0x01;
+    g1[39] = 0x3f;
+    const auto live = decode_remote(g1);
+    check(live.valid && live.axes == std::array<float, 4>{-1.f, 0.f, 0.f, 0.f}, "G1 remote packet");
+    g1[2] ^= 1;
+    check(!decode_remote(g1).valid, "Reject G1 payload with stale checksum");
     std::array<uint8_t, 40> bytes{};
     check(!decode_remote(bytes).valid, "Absent remote is unavailable, not a zero command");
     bytes[0] = 0xfe;

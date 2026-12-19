@@ -1,3 +1,4 @@
+#include <anakin_env/remote_packet.hpp>
 #include <net/if.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -46,7 +47,7 @@ Frame decode_g1_feedback(const LowState& state) {
 }
 RemoteSample decode_remote(const std::array<uint8_t, 40>& bytes) {
   RemoteSample r;
-  if (bytes[0] != 0xfe || bytes[1] != 0xef) return r;
+  if (!valid_remote_packet(bytes)) return r;
   r.keys = static_cast<uint16_t>(bytes[2]) | static_cast<uint16_t>(bytes[3]) << 8;
   const size_t offsets[] = {4, 20, 8, 12};
   for (size_t i = 0; i < 4; ++i) {

@@ -1,3 +1,4 @@
+#include <anakin_env/remote_packet.hpp>
 #include <anakin_env/input.hpp>
 
 #include <algorithm>
@@ -16,6 +17,7 @@ InputSample UnitreeRemoteAdapter::wireless(uint16_t keys, const std::array<float
     if (!std::isfinite(axis) || std::abs(axis) > 1.001f)
       throw std::invalid_argument("Malformed Unitree remote axis");
   sample.axes = axes;
+  sample.remote_aux = (keys >> 4) & 0x0f;
   // HG R1 is bit0 and L1 bit1: normalized masks deliberately use logical names.
   if (keys & (1u << 0)) sample.shoulders |= shoulder_r1;
   if (keys & (1u << 1)) sample.shoulders |= shoulder_l1;
@@ -29,7 +31,7 @@ InputSample UnitreeRemoteAdapter::wireless(uint16_t keys, const std::array<float
 }
 
 InputSample UnitreeRemoteAdapter::lowstate(const std::array<uint8_t, 40>& bytes, InputTime acquired) {
-  if (bytes[0] != 0xfe || bytes[1] != 0xef) return wireless(0, {}, acquired, false);
+  if (!valid_remote_packet(bytes)) return wireless(0, {}, acquired, false);
   const auto keys = static_cast<uint16_t>(bytes[2]) | static_cast<uint16_t>(bytes[3]) << 8;
   std::array<float, 4> axes{};
   const size_t offsets[]{4, 20, 8, 12};

@@ -14,10 +14,12 @@ class MotionSwitcherApi {
   virtual void initialize(float timeout_seconds) = 0;
   virtual int32_t check_mode(std::string& form, std::string& name, float timeout_seconds) = 0;
   virtual int32_t release_mode(float timeout_seconds) = 0;
+  // Simulated CHECK returns the locomotion id in the same snapshot.
+  virtual std::optional<int> observed_fsm() const { return std::nullopt; }
 };
 
 // The same adapter is instantiated with the real SDK and SDK-shaped test fakes.
-// Even Client construction is deferred until explicit acquisition on the worker.
+// Client construction is deferred until the worker first needs an RPC.
 template <class Client>
 class MotionClientAdapter final : public MotionSwitcherApi {
  public:
@@ -57,7 +59,15 @@ struct AuthorityRecord {
 };
 struct AuthorityOptions {
   std::chrono::milliseconds rpc_timeout{250}, retry_interval{50};
+  bool monitor_simulator = false;
 };
+
+struct FactoryStatus {
+  std::string mode;
+  std::optional<int> fsm_id;
+};
+using FsmQuery = std::function<std::optional<int>(float)>;
+FsmQuery make_sdk_fsm_query();
 
 class AsyncAuthority {
  public:
@@ -72,6 +82,9 @@ class AsyncAuthority {
   void cancel(uint64_t generation);
   void release_local();
   bool owned() const;
+  // A successful empty mode is distinct from an unavailable or stale observation.
+  void enable_mode_observation(FsmQuery query);
+  std::optional<FactoryStatus> factory_status() const;
   AuthorityRecord record(uint64_t generation = 0) const;
   void shutdown(); // Joins only during teardown, never on the 2 ms control path.
  private:
@@ -80,6 +93,7 @@ class AsyncAuthority {
   float rpc_budget(const std::shared_ptr<Job>&);
   void failed(const std::shared_ptr<Job>&, const std::string&);
   void run();
+  void observe_mode();
   void acquire(const std::shared_ptr<Job>&);
   std::unique_ptr<MotionSwitcherApi> api_;
   AuthorityOptions options_;
@@ -89,13 +103,16 @@ class AsyncAuthority {
   std::map<uint64_t, std::shared_ptr<Job>> records_;
   std::shared_ptr<Job> queued_;
   uint64_t latest_ = 0, owner_ = 0;
-  bool stopping_ = false;
+  bool stopping_ = false, observing_ = false;
+  FsmQuery query_;
+  std::optional<FactoryStatus> factory_status_;
+  Clock::time_point observed_at_{};
   std::thread worker_;
 };
 
 std::unique_ptr<MotionSwitcherApi> make_sdk_motion_switcher();
 // Loopback-only substitute: the real authority workflow runs without hardware RPCs.
-std::unique_ptr<MotionSwitcherApi> make_simulated_motion_switcher();
+std::unique_ptr<MotionSwitcherApi> make_simulated_motion_switcher(std::string endpoint);
 
 class RealBackend final : public RuntimeBackend {
  public:
@@ -104,6 +121,8 @@ class RealBackend final : public RuntimeBackend {
               RuntimeController::Now = Clock::now);
   ~RealBackend() override;
   bool authority_owned() const override;
+  void enable_mode_observation(FsmQuery query) { authority_.enable_mode_observation(std::move(query)); }
+  std::optional<FactoryStatus> factory_status() const { return authority_.factory_status(); }
   void begin_acquire(uint64_t generation, std::chrono::milliseconds timeout) override;
   AuthorityProgress poll_acquire(uint64_t generation) override;
   void cancel_acquire(uint64_t generation) override;

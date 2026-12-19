@@ -17,19 +17,6 @@ using namespace std::chrono_literals;
 
 namespace anakin::env {
 using Switch = anakin_sdk::srv::SwitchInferenceMode;
-class LoopbackBackend final : public RuntimeBackend {
- public:
-  explicit LoopbackBackend(NativeTransport& transport) : transport_(transport) {}
-  bool authority_owned() const override { return true; } // Simulation has no hardware authority RPC.
-  void begin_acquire(uint64_t, std::chrono::milliseconds) override {}
-  AuthorityProgress poll_acquire(uint64_t) override { return AuthorityProgress::Owned; }
-  void cancel_acquire(uint64_t) override {}
-  void release_authority() override {}
-  bool write(const LowCommand& command) override { return transport_.write(command); }
- private:
-  NativeTransport& transport_;
-};
-
 class NativeNode final : public rclcpp::Node {
  public:
   explicit NativeNode(Configuration configuration)
@@ -37,17 +24,17 @@ class NativeNode final : public rclcpp::Node {
         inputs_(configuration_.inputs, configuration_.mode.guards.input_timeout) {
     if (get_parameter("use_sim_time").as_bool())
       throw std::runtime_error("Native acquisition uses a monotonic clock; use_sim_time must be false");
-    if (configuration_.mode.real_checks && (configuration_.mode.mode != RuntimeMode::Sim ||
-        !configuration_.paths.real_checks))
-      throw std::runtime_error("Real-checks profile is simulation-only");
-    if (configuration_.mode.real_checks)
-      backend_ = std::make_unique<RealBackend>(make_simulated_motion_switcher(),
-          [this](const LowCommand& command) { return transport_.write(command); });
-    else if (configuration_.mode.mode == RuntimeMode::Sim)
-      backend_ = std::make_unique<LoopbackBackend>(transport_);
-    else
-      backend_ = std::make_unique<RealBackend>(make_sdk_motion_switcher(),
-          [this](const LowCommand& command) { return transport_.write(command); });
+    const bool simulated = configuration_.mode.mode == RuntimeMode::Sim;
+    if (simulated != configuration_.mode.real_checks || (simulated && !configuration_.paths.real_checks))
+      throw std::runtime_error("Simulation requires real state and guard rules");
+    const auto endpoint = std::getenv("ANAKIN_SIM_AUTH_SOCKET");
+    if (simulated && (!endpoint || !*endpoint))
+      RCLCPP_WARN(get_logger(), "ANAKIN_SIM_AUTH_SOCKET missing, simulation authority unavailable");
+    AuthorityOptions options;
+    options.monitor_simulator = simulated;
+    backend_ = std::make_unique<RealBackend>(
+        simulated ? make_simulated_motion_switcher(endpoint ? endpoint : "") : make_sdk_motion_switcher(),
+        [this](const LowCommand& command) { return transport_.write(command); }, options);
     controller_ = std::make_unique<RuntimeController>(configuration_.mode, *backend_,
         [this] { return inputs_.snapshot(); });
     std::ostringstream session;
@@ -113,6 +100,8 @@ class NativeNode final : public rclcpp::Node {
       inputs_.submit(UnitreeRemoteAdapter::wireless(remote.keys, remote.axes, remote.acquired, remote.valid));
     });
     transport_.start(configuration_.mode, configuration_.inputs.remote_channel == RemoteChannel::WirelessTopic);
+    // Hardware clients must only be constructed after transport startup.
+    backend_->enable_mode_observation(simulated ? FsmQuery{} : make_sdk_fsm_query());
     RCLCPP_INFO(get_logger(), "Env %s: persistent, disarmed, feedback-only startup; config=%s input=%s",
         to_string(configuration_.mode.mode).c_str(),
         configuration_.paths.mode.c_str(), configuration_.paths.inputs.c_str());
@@ -134,7 +123,7 @@ class NativeNode final : public rclcpp::Node {
   std::string web_error_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr web_subscription_;
   NativeTransport transport_;
-  std::unique_ptr<RuntimeBackend> backend_;
+  std::unique_ptr<RealBackend> backend_;
   std::unique_ptr<RuntimeController> controller_;
   std::mutex mutex_;
   std::atomic<bool> stopping_{false};
@@ -178,6 +167,12 @@ class NativeNode final : public rclcpp::Node {
     add("enabled", enabled(InputSource::Web) && (!configuration_.inputs.primary || configuration_.inputs.primary == InputSource::Web) ? "true" : "false");
     add("active_source", input.active_source ? to_string(*input.active_source) : "none");
     add("mode", to_string(configuration_.mode.mode));
+    const auto factory = backend_->factory_status();
+    add("runtime_mode", to_string(configuration_.mode.mode));
+    add("factory_mode_valid", factory ? "true" : "false");
+    add("factory_mode", factory ? factory->mode : "");
+    add("factory_fsm_id", factory && factory->fsm_id ? std::to_string(*factory->fsm_id) : "");
+    add("authority_owned", backend_->authority_owned() ? "true" : "false");
     add("real_checks", configuration_.mode.real_checks ? "true" : "false");
     add("state", to_string(controller_->snapshot().state));
     add("requested_state", to_string(controller_->snapshot().requested_state));
@@ -225,10 +220,10 @@ class NativeNode final : public rclcpp::Node {
     PeriodicSendSchedule schedule(Clock::now());
     while (!stopping_ && rclcpp::ok()) {
       std::this_thread::sleep_until(schedule.next());
-      const auto now = Clock::now();
-      if (!schedule.consume(now).due) continue;
+      const auto wake = Clock::now();
+      if (!schedule.consume(wake).due) continue;
       try {
-        if (gamepad) inputs_.submit(gamepad->poll(now));
+        if (gamepad) inputs_.submit(gamepad->poll(wake));
         InputFrame input;
         {
           std::lock_guard<std::mutex> lock(mutex_);
@@ -239,6 +234,9 @@ class NativeNode final : public rclcpp::Node {
         auto sample = transport_.sample();
         const auto odometry = transport_.odometry();
         const auto remote = transport_.remote();
+        // Timestamp after sampling. A callback during input polling can
+        // otherwise make a fresh remote/odometry packet appear future-dated.
+        const auto now = Clock::now();
         if (sample) {
           sample->frame.header.frame_id = configuration_.mode.transport.base_frame;
           sample->frame.joints.header = sample->frame.header;
@@ -265,10 +263,6 @@ class NativeNode final : public rclcpp::Node {
         if (bad_packets != bad_packets_) {
           bad_packets_ = bad_packets;
           controller_->malformed_transport_packet();
-          if (configuration_.mode.mode == RuntimeMode::Sim && !configuration_.mode.real_checks)
-            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
-                "Discarded malformed simulation feedback, remote, or odometry data (total: %llu)",
-                static_cast<unsigned long long>(bad_packets));
         }
         if (targets_->get_publisher_count() > 1) controller_->feedback_fault("Multiple MC target publishers");
         const auto plan = controller_->tick(input);

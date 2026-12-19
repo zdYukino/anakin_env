@@ -20,9 +20,10 @@ Aerospace Robotics Telemetry Viewer
 
 前置：Node.js ^22.22.2 / ^24.15.0 / >=26，npm；Gateway另需Python 3.10。
 
-默认：准备依赖、按需构建、启动 Web + 只读 ROS2 Gateway。
+默认：准备依赖、按需构建、启动 Web + ROS2 Gateway。
 Default: prepare locked dependencies, build when needed, serve Web + ROS2 gateway.
 
+  --read-only        禁止网页机器人控制，保留遥测与本机 MC 启动入口
   --web              仅 Web（DEMO / CSV / JSON），无需 Python / ROS2
   --host HOST        绑定地址（默认 127.0.0.1；局域网可用 0.0.0.0）
   --port PORT        HTTP / WebSocket 端口（默认 8765）
@@ -43,6 +44,7 @@ HELP
 need_value() { [[ $# -ge 2 && -n $2 ]] || fail "$1 需要一个值 / requires a value"; }
 while (($#)); do
   case "$1" in
+    --read-only) export TELEMETRY_READ_ONLY=1; shift ;;
     --web) web_only=true; shift ;;
     --prepare) prepare_only=true; shift ;;
     --no-install) install_allowed=false; shift ;;

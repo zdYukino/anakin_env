@@ -138,15 +138,17 @@ void plan_contract(const fs::path& source) {
   const auto plan = sim_test::make_plan(prefix, run, "/package/em_run.sh", 32, 89, .5);
   const auto startup = parse_startup(plan.env_arguments);
   check(startup.mode == RuntimeMode::Sim && startup.resources.primary_input == InputSource::Remote &&
-        startup.resources.config == plan.mode_config && startup.resources.input_config == plan.input_config,
+        startup.resources.config == plan.mode_config && startup.resources.input_config == plan.input_config &&
+        startup.resources.real_checks && startup.resources.real_config == plan.rules_config,
         "Explicit runner uses current startup contract and test-owned configs");
   const auto mode = load_mode_config(plan.mode_config, RuntimeMode::Sim);
+  const auto rules = load_mode_config(plan.rules_config, RuntimeMode::Real);
   const auto inputs = load_input_config(plan.input_config);
-  check(mode.transport.sdk_domain == 32 && mode.transport.ros_domain == 89 && mode.alignment_seconds == .5,
+  check(mode.transport.sdk_domain == 32 && mode.transport.ros_domain == 89 && rules.alignment_seconds == .5,
         "Test timing/endpoints are in typed YAML, not removed native ROS parameters");
-  check(mode.guards.source_loss == SourceLossPolicy::ZeroMotionKeepMode &&
+  check(rules.guards.source_loss == SourceLossPolicy::ZeroMotionKeepMode &&
         inputs.remote_channel == RemoteChannel::WirelessTopic, "Probe and native primary use same remote channel/loss policy");
-  check(load_mode_config(source / "sim.yaml", RuntimeMode::Sim).transport.sdk_domain == 31 &&
+  check(load_mode_config(source / "sim.yaml", RuntimeMode::Sim).transport.sdk_domain == 41 &&
         load_input_config(source / "inputs.yaml").remote_channel == RemoteChannel::Lowstate,
         "Harness does not rewrite installed/default resources");
 }

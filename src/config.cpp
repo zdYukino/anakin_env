@@ -679,7 +679,7 @@ Configuration load_configuration(RuntimeMode mode, const ResourceOptions& option
   result.mode = load_mode_config(result.paths.mode, mode);
   if (options.real_config && !options.real_checks)
     throw ConfigError("--real-config requires --real-checks");
-  if (options.real_checks) {
+  if (mode == RuntimeMode::Sim || options.real_checks) {
     if (mode != RuntimeMode::Sim) throw ConfigError("--real-checks requires simulation mode");
     if (result.mode.transport.interface != "lo" || result.mode.transport.sdk_domain == 0)
       throw ConfigError(result.paths.mode.string() + ": real-checks requires simulation lo and a nonzero SDK domain");
@@ -699,6 +699,18 @@ Configuration load_configuration(RuntimeMode mode, const ResourceOptions& option
                   *options.primary_input) == result.inputs.enabled_sources.end())
       throw ConfigError(result.paths.inputs.string() + ": primary: CLI input override is not enabled");
     result.inputs.primary = *options.primary_input;
+  }
+  // The simulator already encodes the physical pad into LowState. Do not
+  // also consume it through SDL, even when automatic arbitration is selected.
+  if (mode == RuntimeMode::Sim) {
+    auto& sources = result.inputs.enabled_sources;
+    sources.erase(std::remove(sources.begin(), sources.end(), InputSource::Gamepad), sources.end());
+    if (result.inputs.primary == InputSource::Gamepad) {
+      if (std::find(sources.begin(), sources.end(), InputSource::Remote) == sources.end())
+        throw ConfigError("Simulation gamepad primary needs remote enabled");
+      result.inputs.primary = InputSource::Remote;
+    }
+    if (sources.empty()) throw ConfigError("Simulation needs remote or web enabled");
   }
   return result;
 }

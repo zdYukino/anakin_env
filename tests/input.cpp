@@ -218,7 +218,15 @@ void remote_contracts(const fs::path& configs) {
       {0x4000, InputAction::HeightDown}};
   for (const auto& route : routes) {
     InputHub hub(config, 250ms);
-    std::array<uint8_t, 40> bytes{};
+    // Captured G1 left stick at -1, followed by a corrupted payload.
+  std::array<uint8_t, 40> g1{0x55, 0x51, 0, 0, 0, 0, 0x80, 0xbf};
+  g1[38] = 0x01;
+  g1[39] = 0x3f;
+  const auto live = UnitreeRemoteAdapter::lowstate(g1, now);
+  check(live.connected && live.axes == std::array<float, 4>{-1.f, 0.f, 0.f, 0.f}, "G1 remote packet");
+  g1[2] ^= 1;
+  check(!UnitreeRemoteAdapter::lowstate(g1, now).connected, "Reject G1 payload with stale checksum");
+  std::array<uint8_t, 40> bytes{};
     bytes[0] = 0xfe; bytes[1] = 0xef;
     hub.submit(UnitreeRemoteAdapter::lowstate(bytes, now));
     hub.poll(now);
